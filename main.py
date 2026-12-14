@@ -1,4 +1,5 @@
 import os
+import asyncio
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -12,7 +13,7 @@ MOD_GROUP_ID = int(os.getenv("MOD_GROUP_ID", "0"))
 PORT         = int(os.getenv("PORT", "10000"))
 
 
-# --- Serveur HTTP minimal pour Render (health check) ---
+# ---------- Serveur HTTP minimal pour Render ----------
 class HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
@@ -29,7 +30,7 @@ def run_health_server():
     server.serve_forever()
 
 
-# --- Handlers Telegram ---
+# ---------- Handlers Telegram ----------
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     chat = update.effective_chat
@@ -86,16 +87,31 @@ async def test_groupe(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(f"❌ Erreur : {e}")
 
 
-if __name__ == "__main__":
-    # 1) Serveur HTTP en arrière-plan (daemon) — pour Render
+# ---------- Main ----------
+def main():
+    # 1) Serveur HTTP pour Render (thread daemon, non bloquant)
     threading.Thread(target=run_health_server, daemon=True).start()
 
-    # 2) Bot Telegram dans le THREAD PRINCIPAL (obligatoire pour run_polling)
+    # 2) Bot Telegram dans le thread principal
     print("🤖 FlashDeal bot en écoute...")
-    app = ApplicationBuilder().token(TOKEN).build()
-    app.add_handler(CommandHandler("start", start))
-    app.add_handler(CommandHandler("ping", ping))
-    app.add_handler(CommandHandler("whoami", whoami))
-    app.add_handler(CommandHandler("test_canal", test_canal))
-    app.add_handler(CommandHandler("test_groupe", test_groupe))
-    app.run_polling()
+    try:
+        # On force une boucle d'événements pour Python 3.14+
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+
+        app = ApplicationBuilder().token(TOKEN).build()
+        app.add_handler(CommandHandler("start", start))
+        app.add_handler(CommandHandler("ping", ping))
+        app.add_handler(CommandHandler("whoami", whoami))
+        app.add_handler(CommandHandler("test_canal", test_canal))
+        app.add_handler(CommandHandler("test_groupe", test_groupe))
+
+        app.run_polling()
+    except Exception as e:
+        import traceback
+        print(f"❌ BOT CRASH: {e}")
+        traceback.print_exc()
+
+
+if __name__ == "__main__":
+    main()
