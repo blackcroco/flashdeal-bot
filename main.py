@@ -34,6 +34,9 @@ RSS_URL       = os.getenv("RSS_URL", "https://www.dealabs.com/rss/nouveaux")
 PORT          = int(os.getenv("PORT", "10000"))
 SCAN_INTERVAL = int(os.getenv("SCAN_INTERVAL", "1800"))
 DATABASE_URL  = os.getenv("DATABASE_URL")
+IG_USER_ID    = os.getenv("IG_USER_ID", "")
+IG_ACCESS_TOKEN = os.getenv("IG_ACCESS_TOKEN", "")
+IG_GRAPH_URL  = "https://graph.instagram.com/v21.0"
 
 # ---------- NICHE & QUOTA ----------
 NICHE_KEYWORDS = [
@@ -50,12 +53,12 @@ URGENT_KEYWORDS = [
 QUOTA_MAX_STANDARD = 5
 QUOTA_MIN_STANDARD = 3
 VALIDITY_HOURS = 4
-NIGHT_START = 23  # heure de début stockage nocturne
-NIGHT_END   = 7   # heure de fin stockage nocturne (envoi à 8h)
+NIGHT_START = 23
+NIGHT_END   = 7
 SLOT_MORNING = (8, 10)
 SLOT_NOON    = (12, 14)
 SLOT_EVENING = (18, 20)
-REMINDER_HOUR = 16  # rappel si < 3 deals publiés
+REMINDER_HOUR = 16
 
 PENDING: dict[str, dict] = {}
 
@@ -100,6 +103,25 @@ def db_init():
                     message_id BIGINT
                 )
             """)
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS published_deals (
+                    id SERIAL PRIMARY KEY,
+                    deal_id TEXT UNIQUE,
+                    title TEXT NOT NULL,
+                    price TEXT,
+                    old_price TEXT,
+                    discount INTEGER,
+                    affiliate_url TEXT NOT NULL,
+                    amazon_url TEXT,
+                    asin TEXT,
+                    image_url TEXT,
+                    published_at TIMESTAMP DEFAULT NOW()
+                )
+            """)
+            cur.execute("""
+                CREATE INDEX IF NOT EXISTS idx_published_at 
+                ON published_deals(published_at DESC)
+            """)
         conn.commit()
         print("✅ Tables Neon prêtes", flush=True)
     except Exception as e:
@@ -116,8 +138,7 @@ def db_is_seen(deal_id: str) -> bool:
         with conn.cursor() as cur:
             cur.execute("SELECT 1 FROM seen_deals WHERE deal_id = %s", (deal_id,))
             return cur.fetchone() is not None
-    except Exception as e:
-        print(f"⚠️ db_is_seen : {e}", flush=True)
+    except Exception:
         return False
     finally:
         conn.close()
@@ -134,14 +155,13 @@ def db_mark_seen(deal_id: str):
                 (deal_id,),
             )
         conn.commit()
-    except Exception as e:
-        print(f"⚠️ db_mark_seen : {e}", flush=True)
+    except Exception:
+        pass
     finally:
         conn.close()
 
 
 def db_get_today_stats() -> tuple[int, int]:
-    """Retourne (standard_count, urgent_count) pour aujourd'hui."""
     conn = db_connect()
     if not conn:
         return 0, 0
@@ -153,15 +173,13 @@ def db_get_today_stats() -> tuple[int, int]:
             )
             row = cur.fetchone()
             return (row[0], row[1]) if row else (0, 0)
-    except Exception as e:
-        print(f"⚠️ db_get_today_stats : {e}", flush=True)
+    except Exception:
         return 0, 0
     finally:
         conn.close()
 
 
 def db_inc_stat(is_urgent: bool):
-    """Incrémente le compteur du jour."""
     conn = db_connect()
     if not conn:
         return
@@ -176,8 +194,8 @@ def db_inc_stat(is_urgent: bool):
                  0 if is_urgent else 1, 1 if is_urgent else 0),
             )
         conn.commit()
-    except Exception as e:
-        print(f"⚠️ db_inc_stat : {e}", flush=True)
+    except Exception:
+        pass
     finally:
         conn.close()
 
@@ -194,8 +212,8 @@ def db_save_pending(uid: str, deal: dict, is_urgent: bool):
                 (uid, json.dumps(deal), is_urgent),
             )
         conn.commit()
-    except Exception as e:
-        print(f"⚠️ db_save_pending : {e}", flush=True)
+    except Exception:
+        pass
     finally:
         conn.close()
 
@@ -211,8 +229,8 @@ def db_update_pending_msg(uid: str, message_id: int):
                 (message_id, uid),
             )
         conn.commit()
-    except Exception as e:
-        print(f"⚠️ db_update_pending_msg : {e}", flush=True)
+    except Exception:
+        pass
     finally:
         conn.close()
 
@@ -225,26 +243,25 @@ def db_remove_pending(uid: str):
         with conn.cursor() as cur:
             cur.execute("DELETE FROM pending_deals WHERE uid = %s", (uid,))
         conn.commit()
-    except Exception as e:
-        print(f"⚠️ db_remove_pending : {e}", flush=True)
+    except Exception:
+        pass
     finally:
         conn.close()
 
 
 def db_get_expired_pending() -> list[dict]:
-    """Retourne les deals pending > 4h (à expirer)."""
     conn = db_connect()
     if not conn:
         return []
     try:
         with conn.cursor() as cur:
             cur.execute(
-                "SELECT uid, message_id FROM pending_deals WHERE created_at < NOW() - INTERVAL '%s hours'",
+                "SELECT uid, message_id FROM pending_deals "
+                "WHERE created_at < NOW() - INTERVAL '%s hours'",
                 (VALIDITY_HOURS,),
             )
             return [{"uid": r[0], "message_id": r[1]} for r in cur.fetchall()]
-    except Exception as e:
-        print(f"⚠️ db_get_expired_pending : {e}", flush=True)
+    except Exception:
         return []
     finally:
         conn.close()
@@ -256,21 +273,181 @@ def db_get_pending_deal(uid: str) -> dict | None:
         return None
     try:
         with conn.cursor() as cur:
-            cur.execute("SELECT deal_data, is_urgent, message_id FROM pending_deals WHERE uid = %s", (uid,))
+            cur.execute(
+                "SELECT deal_data, is_urgent, message_id FROM pending_deals WHERE uid = %s",
+                (uid,),
+            )
             row = cur.fetchone()
             if not row:
                 return None
             return {"deal": row[0], "is_urgent": row[1], "message_id": row[2]}
-    except Exception as e:
-        print(f"⚠️ db_get_pending_deal : {e}", flush=True)
+    except Exception:
         return None
     finally:
         conn.close()
 
 
-# ---------- SERVEUR HTTP ----------
+def db_save_published(deal: dict, image_url: str | None):
+    """Sauvegarde un deal validé pour le mini-site."""
+    conn = db_connect()
+    if not conn:
+        return
+    try:
+        with conn.cursor() as cur:
+            cur.execute("""
+                INSERT INTO published_deals 
+                (deal_id, title, price, old_price, discount, affiliate_url, amazon_url, asin, image_url)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                ON CONFLICT (deal_id) DO UPDATE SET
+                    title = EXCLUDED.title,
+                    price = EXCLUDED.price,
+                    old_price = EXCLUDED.old_price,
+                    discount = EXCLUDED.discount,
+                    image_url = EXCLUDED.image_url
+            """, (
+                deal["id"],
+                deal["title"],
+                deal.get("price"),
+                deal.get("old_price"),
+                deal.get("discount"),
+                deal["affiliate_url"],
+                deal.get("amazon_url"),
+                deal.get("asin"),
+                image_url,
+            ))
+        conn.commit()
+    except Exception as e:
+        print(f"⚠️ db_save_published : {e}", flush=True)
+    finally:
+        conn.close()
+
+
+def db_get_published(limit: int = 50) -> list[dict]:
+    """Récupère les derniers deals publiés pour le mini-site."""
+    conn = db_connect()
+    if not conn:
+        return []
+    try:
+        with conn.cursor() as cur:
+            cur.execute("""
+                SELECT deal_id, title, price, old_price, discount, affiliate_url, 
+                       amazon_url, asin, image_url, published_at
+                FROM published_deals
+                ORDER BY published_at DESC
+                LIMIT %s
+            """, (limit,))
+            rows = cur.fetchall()
+            return [
+                {
+                    "deal_id": r[0],
+                    "title": r[1],
+                    "price": r[2],
+                    "old_price": r[3],
+                    "discount": r[4],
+                    "affiliate_url": r[5],
+                    "amazon_url": r[6],
+                    "asin": r[7],
+                    "image_url": r[8],
+                    "published_at": r[9],
+                }
+                for r in rows
+            ]
+    except Exception as e:
+        print(f"⚠️ db_get_published : {e}", flush=True)
+        return []
+    finally:
+        conn.close()
+
+
+# ---------- INSTAGRAM ----------
+def get_hashtags(title: str) -> str:
+    """Génère des hashtags selon le titre du deal."""
+    title_lower = title.lower()
+    hashtags = ["#bonplan", "#amazon", "#dealdujour", "#flashdeal", "#promo", "#bonsplans"]
+    
+    if any(w in title_lower for w in ["cuisine", "casserole", "poêle", "robot", "cafetière", "ustensile", "vaisselle"]):
+        hashtags += ["#cuisine", "#cuisson", "#ustensiles", "#cuisinemaison"]
+    if any(w in title_lower for w in ["maison", "déco", "lampe", "tapis", "rideau", "meuble", "literie", "canapé"]):
+        hashtags += ["#maison", "#deco", "#decoration", "#interieur"]
+    if any(w in title_lower for w in ["beauté", "beaute", "parfum", "crème", "soin", "cosmétique", "cheveux"]):
+        hashtags += ["#beaute", "#cosmetique", "#soin", "#skincare"]
+    if any(w in title_lower for w in ["aspirateur", "électroménager", "electromenager", "frigo", "lave", "micro-onde"]):
+        hashtags += ["#electromenager", "#electro"]
+    if any(w in title_lower for w in ["jardin", "outil", "barbecue", "piscine", "tondeuse"]):
+        hashtags += ["#jardin", "#jardinage", "#bricolage"]
+    if any(w in title_lower for w in ["ampoule", "éclairage", "led"]):
+        hashtags += ["#eclairage", "#led"]
+    
+    return " ".join(hashtags[:15])
+
+
+def publish_to_instagram(deal: dict, image_url: str | None) -> bool:
+    """Publie sur Instagram (post feed avec image + légende)."""
+    if not IG_USER_ID or not IG_ACCESS_TOKEN:
+        print("⚠️ Instagram non configuré", flush=True)
+        return False
+    if not image_url:
+        print("⚠️ Pas d'image pour Instagram", flush=True)
+        return False
+
+    # Légende
+    title = deal["title"][:200]
+    lines = [f"🔥 {title}", ""]
+    if deal.get("old_price"):
+        lines.append(f"~~{deal['old_price']} €~~")
+    if deal.get("price"):
+        lines.append(f"💰 {deal['price']} €")
+    if deal.get("discount"):
+        lines.append(f"📉 -{deal['discount']}%")
+    lines.append("")
+    lines.append("🔗 Lien en bio pour en profiter !")
+    lines.append("")
+    lines.append(get_hashtags(title))
+    caption = "\n".join(lines)
+
+    try:
+        # 1. Créer le container média
+        r1 = requests.post(
+            f"{IG_GRAPH_URL}/{IG_USER_ID}/media",
+            data={
+                "image_url": image_url,
+                "caption": caption,
+                "access_token": IG_ACCESS_TOKEN,
+            },
+            timeout=20,
+        )
+        data1 = r1.json()
+        if "id" not in data1:
+            print(f"⚠️ Erreur container IG : {data1}", flush=True)
+            return False
+        container_id = data1["id"]
+
+        # 2. Publier le container
+        r2 = requests.post(
+            f"{IG_GRAPH_URL}/{IG_USER_ID}/media_publish",
+            data={
+                "creation_id": container_id,
+                "access_token": IG_ACCESS_TOKEN,
+            },
+            timeout=20,
+        )
+        data2 = r2.json()
+        if "id" in data2:
+            print(f"✅ Publié sur Instagram : {data2['id']}", flush=True)
+            return True
+        print(f"⚠️ Erreur publish IG : {data2}", flush=True)
+        return False
+    except Exception as e:
+        print(f"⚠️ Exception Instagram : {e}", flush=True)
+        return False
+
+
+# ---------- SERVEUR HTTP (Render + mini-site /deals) ----------
 class HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path == "/deals" or self.path == "/deals/":
+            self._serve_deals_page()
+            return
         self.send_response(200)
         self.send_header("Content-Type", "text/plain")
         self.end_headers()
@@ -284,6 +461,141 @@ class HealthHandler(BaseHTTPRequestHandler):
 
     def log_message(self, *args):
         pass
+
+    def _serve_deals_page(self):
+        deals = db_get_published(50)
+        deals_html = ""
+        if not deals:
+            deals_html = """
+            <div class="empty">
+                <p>🔥 Aucun deal publié pour l'instant.</p>
+                <p>Revenez dans quelques heures !</p>
+            </div>
+            """
+        else:
+            for d in deals:
+                img = d.get("image_url") or ""
+                title = html.escape(d.get("title", ""))
+                price = d.get("price") or ""
+                old_price = d.get("old_price") or ""
+                discount = d.get("discount")
+                url = d.get("affiliate_url", "#")
+                date_str = ""
+                if d.get("published_at"):
+                    try:
+                        date_str = d["published_at"].strftime("%d/%m %H:%M")
+                    except Exception:
+                        date_str = ""
+                
+                price_block = ""
+                if old_price:
+                    price_block += f'<span class="old-price">{old_price} €</span> '
+                if price:
+                    price_block += f'<span class="price">{price} €</span>'
+                if discount:
+                    price_block += f' <span class="discount">-{discount}%</span>'
+
+                deals_html += f"""
+                <div class="deal">
+                    {f'<img src="{img}" alt="produit" loading="lazy">' if img else ''}
+                    <div class="deal-body">
+                        <h2>{title}</h2>
+                        <div class="price-row">{price_block}</div>
+                        <a href="{url}" target="_blank" rel="noopener" class="btn-amazon">
+                            🛒 Voir sur Amazon
+                        </a>
+                        <div class="date">{date_str}</div>
+                    </div>
+                </div>
+                """
+
+        page = f"""<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>FlashDeal — Bons plans Amazon</title>
+<style>
+    * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+    body {{
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        background: #f5f5f7;
+        color: #1d1d1f;
+        line-height: 1.5;
+    }}
+    header {{
+        background: linear-gradient(135deg, #ff6b35, #f7931e);
+        color: white;
+        padding: 20px;
+        text-align: center;
+    }}
+    header h1 {{ font-size: 1.8em; margin-bottom: 5px; }}
+    header p {{ font-size: 0.9em; opacity: 0.95; }}
+    .container {{ max-width: 800px; margin: 20px auto; padding: 0 15px; }}
+    .deal {{
+        background: white;
+        border-radius: 12px;
+        overflow: hidden;
+        margin-bottom: 20px;
+        box-shadow: 0 2px 8px rgba(0,0,0,0.08);
+        display: flex;
+        flex-direction: column;
+    }}
+    .deal img {{
+        width: 100%;
+        max-height: 300px;
+        object-fit: contain;
+        background: #fafafa;
+    }}
+    .deal-body {{ padding: 15px; }}
+    .deal h2 {{ font-size: 1.05em; margin-bottom: 10px; color: #1d1d1f; }}
+    .price-row {{ margin-bottom: 12px; }}
+    .old-price {{ text-decoration: line-through; color: #999; font-size: 1em; }}
+    .price {{ color: #e63946; font-weight: bold; font-size: 1.3em; }}
+    .discount {{
+        background: #e63946;
+        color: white;
+        padding: 2px 8px;
+        border-radius: 6px;
+        font-size: 0.85em;
+        font-weight: bold;
+    }}
+    .btn-amazon {{
+        display: inline-block;
+        background: #ff9900;
+        color: #111;
+        padding: 12px 20px;
+        border-radius: 8px;
+        text-decoration: none;
+        font-weight: bold;
+        margin-top: 5px;
+        transition: background 0.2s;
+    }}
+    .btn-amazon:hover {{ background: #e68a00; }}
+    .date {{ color: #888; font-size: 0.8em; margin-top: 10px; }}
+    .empty {{ text-align: center; padding: 40px 20px; background: white; border-radius: 12px; }}
+    footer {{ text-align: center; padding: 30px 15px; color: #888; font-size: 0.85em; }}
+    footer a {{ color: #ff6b35; text-decoration: none; }}
+</style>
+</head>
+<body>
+    <header>
+        <h1>⚡ FlashDeal</h1>
+        <p>Les meilleurs bons plans Amazon, vérifiés chaque jour</p>
+    </header>
+    <div class="container">
+        {deals_html}
+    </div>
+    <footer>
+        <p>📩 Contact : flashdealfrofficiel@gmail.com</p>
+        <p>Rejoins notre canal <a href="https://t.me/FlashDealFr">Telegram</a></p>
+    </footer>
+</body>
+</html>"""
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.end_headers()
+        self.wfile.write(page.encode("utf-8"))
 
 
 def run_health_server():
@@ -337,8 +649,7 @@ def scrape_dealabs_prices(url: str) -> tuple[str | None, str | None]:
                 return old_p, new_p
         text = soup.get_text(" ", strip=True)
         return extract_prices_from_text(text)
-    except Exception as e:
-        print(f"⚠️ scraping Dealabs : {e}", flush=True)
+    except Exception:
         return None, None
 
 
@@ -358,19 +669,17 @@ def get_amazon_og_image(amazon_url: str) -> str | None:
         og = soup.find("meta", attrs={"property": "og:image"})
         if og and og.get("content"):
             return og["content"]
-    except Exception as e:
-        print(f"⚠️ og:image : {e}", flush=True)
+    except Exception:
+        return None
     return None
 
 
 def matches_niche(deal: dict) -> bool:
-    """Vérifie si le deal correspond à la niche Maison/Cuisine/Beauté/..."""
     text = (deal.get("title", "") + " " + deal.get("source_link", "")).lower()
     return any(kw in text for kw in NICHE_KEYWORDS)
 
 
 def is_urgent(deal: dict) -> bool:
-    """Détermine si un deal est urgent."""
     title = deal.get("title", "").lower()
     if any(kw in title for kw in URGENT_KEYWORDS):
         return True
@@ -380,7 +689,6 @@ def is_urgent(deal: dict) -> bool:
 
 
 def in_slot() -> bool:
-    """Vérifie si on est dans un créneau horaire de publication."""
     h = datetime.now().hour
     return (SLOT_MORNING[0] <= h < SLOT_MORNING[1]) or \
            (SLOT_NOON[0] <= h < SLOT_NOON[1]) or \
@@ -469,25 +777,21 @@ async def send_deal_to_moderation(context: ContextTypes.DEFAULT_TYPE, deal: dict
     urgent = is_urgent(deal)
     standard_count, _ = db_get_today_stats()
 
-    # Blocage quota standard (hors urgents)
     if not urgent and standard_count >= QUOTA_MAX_STANDARD:
-        print(f"⏸️ Quota standard atteint ({standard_count}/{QUOTA_MAX_STANDARD}), deal ignoré", flush=True)
+        print(f"⏸️ Quota standard atteint", flush=True)
         return
 
-    # Blocage hors créneaux (sauf urgents)
     if not urgent and not in_slot():
-        print(f"⏸️ Hors créneau, deal standard ignoré", flush=True)
+        print(f"⏸️ Hors créneau", flush=True)
         return
 
-    # Stockage nocturne (urgents entre 23h-7h)
     if urgent and is_night():
         uid = f"night-{deal['id'][-8:]}"
         db_mark_seen(deal["id"])
         db_save_pending(uid, deal, True)
-        print(f"🌙 Deal urgent stocké pour 8h : {deal['title'][:50]}", flush=True)
+        print(f"🌙 Deal urgent stocké pour 8h", flush=True)
         return
 
-    # Envoi normal
     db_mark_seen(deal["id"])
     uid = f"{'u' if urgent else 's'}-{deal['id'][-8:]}"
     db_save_pending(uid, deal, urgent)
@@ -526,12 +830,15 @@ async def send_deal_to_moderation(context: ContextTypes.DEFAULT_TYPE, deal: dict
 # ---------- COMMANDES ----------
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     s, u = db_get_today_stats()
+    ig_status = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     await update.message.reply_text(
         f"✅ <b>FlashDeal</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
-        f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n\n"
+        f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
+        f"📸 Instagram : {ig_status}\n\n"
         f"/scan — scanner maintenant\n"
         f"/test — deal factice\n"
+        f"/test_insta — test publication Instagram\n"
         f"/cancel — vider la file\n"
         f"/help — aide",
         parse_mode=ParseMode.HTML,
@@ -543,12 +850,14 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "📖 <b>Commandes</b>\n\n"
         "/scan — scanne le flux RSS\n"
         "/test — deal factice sur le canal\n"
+        "/test_insta — teste la publication Instagram\n"
         "/cancel — vide la file d'attente\n\n"
         "🤖 <b>Auto</b> :\n"
-        "• Urgents → immédiat (même la nuit, groupés à 8h)\n"
+        "• Urgents → immédiat (nuit : 8h)\n"
         "• Standards → créneaux 8-10h, 12-14h, 18-20h\n"
         "• Max 5 standards/jour\n"
-        "• Validité 4h (puis ⏰ Expiré)",
+        "• Validité 4h\n"
+        "• Publication Telegram + Instagram au clic ✅",
         parse_mode=ParseMode.HTML,
     )
 
@@ -557,20 +866,18 @@ async def cancel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != OWNER_ID:
         return
     PENDING.clear()
-    await update.message.reply_text("🗑️ File d'attente vidée.")
+    await update.message.reply_text("🗑️ File vidée.")
 
 
 async def scan_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != OWNER_ID:
         await update.message.reply_text("⛔ Réservé au propriétaire.")
         return
-
     await update.message.reply_text("🔎 Scan en cours...")
     deals = parse_feed(RSS_URL)
     if not deals:
         await update.message.reply_text("Aucun nouveau deal dans la niche.")
         return
-
     sent = 0
     for deal in deals[:10]:
         await send_deal_to_moderation(context, deal)
@@ -582,7 +889,7 @@ async def test_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != OWNER_ID:
         return
     fake = {
-        "id": "test",
+        "id": f"test-{datetime.now().timestamp()}",
         "title": "Robot cuiseur Moulinex — Test",
         "old_price": "199,99",
         "price": "89,99",
@@ -598,7 +905,32 @@ async def test_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         parse_mode=ParseMode.HTML,
         reply_markup=build_keyboard(fake),
     )
-    await update.message.reply_text("✅ Deal de test publié.")
+    await update.message.reply_text("✅ Deal de test publié sur Telegram.")
+
+
+async def test_insta_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Teste la publication Instagram."""
+    if update.effective_user.id != OWNER_ID:
+        return
+    if not IG_USER_ID or not IG_ACCESS_TOKEN:
+        await update.message.reply_text("❌ IG_USER_ID ou IG_ACCESS_TOKEN manquant.")
+        return
+    await update.message.reply_text("📸 Test Instagram en cours...")
+    # Image de test (produit public)
+    test_image = "https://images.unsplash.com/photo-1505740420928-5e560c06d30e?w=800"
+    fake_deal = {
+        "id": f"igtest-{datetime.now().timestamp()}",
+        "title": "Test FlashDeal — Casque Bluetooth",
+        "price": "49,99",
+        "old_price": "99,99",
+        "discount": 50,
+        "affiliate_url": "https://www.amazon.fr",
+    }
+    ok = publish_to_instagram(fake_deal, test_image)
+    if ok:
+        await update.message.reply_text("✅ Publié sur Instagram ! Vérifie ton compte.")
+    else:
+        await update.message.reply_text("❌ Échec publication Instagram (voir logs Render).")
 
 
 # ---------- CALLBACKS ----------
@@ -626,6 +958,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         caption = build_caption(deal)
         image = get_amazon_og_image(deal["amazon_url"])
         try:
+            # 1. Publier sur Telegram
             if image:
                 await context.bot.send_photo(
                     chat_id=CHANNEL_ID,
@@ -642,11 +975,19 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     reply_markup=build_keyboard(deal),
                 )
 
+            # 2. Publier sur Instagram
+            ig_ok = False
+            if IG_USER_ID and IG_ACCESS_TOKEN and image:
+                ig_ok = publish_to_instagram(deal, image)
+
+            # 3. Sauvegarder pour le mini-site
+            db_save_published(deal, image)
+
             db_inc_stat(is_urg)
             db_remove_pending(uid)
             PENDING.pop(uid, None)
 
-            # Message de félicitations si quota max atteint
+            # Message de félicitations
             if not is_urg:
                 s, _ = db_get_today_stats()
                 if s >= QUOTA_MAX_STANDARD:
@@ -661,27 +1002,33 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await query.message.delete()
             except Exception:
                 pass
+
+            # Message de confirmation
+            msg = "✅ Publié sur Telegram"
+            if IG_USER_ID and IG_ACCESS_TOKEN:
+                msg += " + Instagram ✅" if ig_ok else " (Instagram ❌)"
+            await context.bot.send_message(
+                chat_id=MOD_GROUP_ID,
+                text=msg,
+            )
         except Exception as e:
-            await query.message.reply_text(f"❌ Erreur publication : {e}")
+            await query.message.reply_text(f"❌ Erreur : {e}")
 
     elif action == "rej":
         db_remove_pending(uid)
         PENDING.pop(uid, None)
-        # Suppression immédiate du message rejeté
         try:
             await query.message.delete()
         except Exception:
             pass
 
 
-# ---------- AUTO-SCAN ----------
+# ---------- JOBS ----------
 async def auto_scan_job(context: ContextTypes.DEFAULT_TYPE):
     print("⏰ AUTO-SCAN démarré", flush=True)
     try:
-        # À 8h → débloque les deals stockés la nuit
         if datetime.now().hour == 8:
             await flush_night_deals(context)
-
         deals = parse_feed(RSS_URL)
         print(f"→ {len(deals)} deal(s) niche trouvé(s)", flush=True)
         for deal in deals[:5]:
@@ -691,15 +1038,12 @@ async def auto_scan_job(context: ContextTypes.DEFAULT_TYPE):
 
 
 async def flush_night_deals(context: ContextTypes.DEFAULT_TYPE):
-    """Envoie en rafale les deals urgents stockés la nuit."""
     conn = db_connect()
     if not conn:
         return
     try:
         with conn.cursor() as cur:
-            cur.execute(
-                "SELECT uid, deal_data FROM pending_deals WHERE uid LIKE 'night-%'"
-            )
+            cur.execute("SELECT uid, deal_data FROM pending_deals WHERE uid LIKE 'night-%'")
             rows = cur.fetchall()
         for uid, deal_data in rows:
             deal = deal_data if isinstance(deal_data, dict) else json.loads(deal_data)
@@ -735,7 +1079,6 @@ async def flush_night_deals(context: ContextTypes.DEFAULT_TYPE):
 
 
 async def expire_job(context: ContextTypes.DEFAULT_TYPE):
-    """Expire les deals non validés > 4h."""
     expired = db_get_expired_pending()
     for item in expired:
         uid = item["uid"]
@@ -757,7 +1100,6 @@ async def expire_job(context: ContextTypes.DEFAULT_TYPE):
 
 
 async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
-    """Rappel à 16h si < 3 deals publiés."""
     s, _ = db_get_today_stats()
     if s < QUOTA_MIN_STANDARD:
         remaining = QUOTA_MIN_STANDARD - s
@@ -766,7 +1108,6 @@ async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
             text=f"⚠️ <b>Rappel</b>\n\nSeulement {s} deal(s) publié(s) aujourd'hui. Objectif : {QUOTA_MIN_STANDARD}. Il manque {remaining} deal(s).",
             parse_mode=ParseMode.HTML,
         )
-        # Force un scan de secours
         deals = parse_feed(RSS_URL)
         for deal in deals[:3]:
             await send_deal_to_moderation(context, deal)
@@ -779,6 +1120,9 @@ def main():
 
     db_init()
 
+    ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
+    print(f"📸 Instagram : {ig_ok} (user_id={'oui' if IG_USER_ID else 'non'})", flush=True)
+
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
 
@@ -787,19 +1131,22 @@ def main():
     app.add_handler(CommandHandler("help", help_cmd))
     app.add_handler(CommandHandler("scan", scan_cmd))
     app.add_handler(CommandHandler("test", test_cmd))
+    app.add_handler(CommandHandler("test_insta", test_insta_cmd))
     app.add_handler(CommandHandler("cancel", cancel_cmd))
     app.add_handler(CallbackQueryHandler(on_callback))
 
     if app.job_queue:
-        # Auto-scan toutes les 30 min
         app.job_queue.run_repeating(auto_scan_job, interval=SCAN_INTERVAL, first=10)
-        # Vérification expiration toutes les 15 min
         app.job_queue.run_repeating(expire_job, interval=900, first=60)
-        # Rappel à 16h
-        app.job_queue.run_daily(reminder_job, time=datetime.now().replace(hour=REMINDER_HOUR, minute=0, second=0, microsecond=0).time())
-        # Flush nocturne à 8h
-        app.job_queue.run_daily(flush_night_deals, time=datetime.now().replace(hour=8, minute=0, second=0, microsecond=0).time())
-        print("⏰ Jobs programmés : auto-scan 30 min, expiration 15 min, rappel 16h, flush 8h", flush=True)
+        app.job_queue.run_daily(
+            reminder_job,
+            time=datetime.now().replace(hour=REMINDER_HOUR, minute=0, second=0, microsecond=0).time(),
+        )
+        app.job_queue.run_daily(
+            flush_night_deals,
+            time=datetime.now().replace(hour=8, minute=0, second=0, microsecond=0).time(),
+        )
+        print("⏰ Jobs programmés", flush=True)
     else:
         print("⚠️ job_queue indisponible", flush=True)
 
