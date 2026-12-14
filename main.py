@@ -1,0 +1,69 @@
+import os
+from telegram import Update
+from telegram.ext import ApplicationBuilder, CommandHandler, ContextTypes
+
+TOKEN        = os.getenv("BOT_TOKEN")
+OWNER_ID     = int(os.getenv("OWNER_ID", "0"))
+CHANNEL_ID   = os.getenv("CHANNEL_ID", "")
+MOD_GROUP_ID = int(os.getenv("MOD_GROUP_ID", "0"))
+
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    chat = update.effective_chat
+    await update.message.reply_text(
+        f"✅ <b>FlashDeal</b> en ligne !\n\n"
+        f"👤 Ton ID : <code>{user.id}</code>\n"
+        f"💬 Chat : <code>{chat.id}</code> ({chat.type})",
+        parse_mode="HTML",
+    )
+
+async def ping(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text("🏓 Pong !")
+
+async def whoami(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    chat = update.effective_chat
+    await update.message.reply_text(
+        f"💬 <b>Infos de ce chat</b>\n\n"
+        f"ID : <code>{chat.id}</code>\n"
+        f"Type : <code>{chat.type}</code>\n"
+        f"Titre : <b>{chat.title or chat.first_name or '—'}</b>",
+        parse_mode="HTML",
+    )
+
+async def test_canal(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != OWNER_ID:
+        await update.message.reply_text("⛔ Commande réservée au propriétaire.")
+        return
+    try:
+        await context.bot.send_message(
+            chat_id=CHANNEL_ID,
+            text="🧪 <b>Test FlashDeal</b>\n\nSi tu vois ce message, le bot peut publier sur le canal ✅",
+            parse_mode="HTML",
+        )
+        await update.message.reply_text("✅ Message de test envoyé sur le canal.")
+    except Exception as e:
+        await update.message.reply_text(f"❌ Erreur : {e}")
+
+async def test_groupe(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != OWNER_ID:
+        await update.message.reply_text("⛔ Commande réservée au propriétaire.")
+        return
+    try:
+        await context.bot.send_message(
+            chat_id=MOD_GROUP_ID,
+            text="🧪 <b>Test modération FlashDeal</b>\n\nSi tu vois ce message, le bot peut écrire dans le groupe ✅",
+            parse_mode="HTML",
+        )
+        await update.message.reply_text("✅ Message de test envoyé dans le groupe.")
+    except Exception as e:
+        await update.message.reply_text(f"❌ Erreur : {e}")
+
+if __name__ == "__main__":
+    app = ApplicationBuilder().token(TOKEN).build()
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("ping", ping))
+    app.add_handler(CommandHandler("whoami", whoami))
+    app.add_handler(CommandHandler("test_canal", test_canal))
+    app.add_handler(CommandHandler("test_groupe", test_groupe))
+    print("🤖 FlashDeal bot en écoute...")
+    app.run_polling()
