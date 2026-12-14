@@ -1,14 +1,13 @@
 import os
 import re
-import json
 import html
 import asyncio
 import threading
-from pathlib import Path
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import feedparser
 import requests
+import psycopg2
 from bs4 import BeautifulSoup
 from telegram import (
     Update,
@@ -32,35 +31,76 @@ AFFILIATE_TAG = os.getenv("AFFILIATE_TAG", "blackcroco-21")
 RSS_URL       = os.getenv("RSS_URL", "https://www.dealabs.com/rss/nouveaux")
 PORT          = int(os.getenv("PORT", "10000"))
 SCAN_INTERVAL = int(os.getenv("SCAN_INTERVAL", "1800"))
+DATABASE_URL  = os.getenv("DATABASE_URL")
 
-# ---------- PERSISTANCE ----------
-SEEN_FILE = Path("seen_deals.json")
 PENDING: dict[str, dict] = {}
 
 
-def load_seen() -> set:
-    if SEEN_FILE.exists():
-        try:
-            return set(json.loads(SEEN_FILE.read_text(encoding="utf-8")))
-        except Exception:
-            return set()
-    return set()
-
-
-def save_seen(seen: set):
+# ---------- NEON (PostgreSQL) ----------
+def db_connect():
+    if not DATABASE_URL:
+        print("⚠️ DATABASE_URL manquant — persistance désactivée", flush=True)
+        return None
     try:
-        SEEN_FILE.write_text(
-            json.dumps(list(seen)[-500:], ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
+        return psycopg2.connect(DATABASE_URL, sslmode="require")
     except Exception as e:
-        print(f"⚠️ Impossible de sauvegarder seen_deals: {e}", flush=True)
+        print(f"⚠️ Erreur connexion Neon : {e}", flush=True)
+        return None
 
 
-SEEN_DEALS: set = load_seen()
+def db_init():
+    conn = db_connect()
+    if not conn:
+        return
+    try:
+        with conn.cursor() as cur:
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS seen_deals (
+                    deal_id TEXT PRIMARY KEY,
+                    created_at TIMESTAMP DEFAULT NOW()
+                )
+            """)
+        conn.commit()
+        print("✅ Table seen_deals prête (Neon)", flush=True)
+    except Exception as e:
+        print(f"⚠️ Erreur init Neon : {e}", flush=True)
+    finally:
+        conn.close()
 
 
-# ---------- SERVEUR HTTP (Render + UptimeRobot) ----------
+def db_is_seen(deal_id: str) -> bool:
+    conn = db_connect()
+    if not conn:
+        return False
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT 1 FROM seen_deals WHERE deal_id = %s", (deal_id,))
+            return cur.fetchone() is not None
+    except Exception as e:
+        print(f"⚠️ Erreur db_is_seen : {e}", flush=True)
+        return False
+    finally:
+        conn.close()
+
+
+def db_mark_seen(deal_id: str):
+    conn = db_connect()
+    if not conn:
+        return
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO seen_deals (deal_id) VALUES (%s) ON CONFLICT DO NOTHING",
+                (deal_id,),
+            )
+        conn.commit()
+    except Exception as e:
+        print(f"⚠️ Erreur db_mark_seen : {e}", flush=True)
+    finally:
+        conn.close()
+
+
+# ---------- SERVEUR HTTP ----------
 class HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
@@ -69,7 +109,6 @@ class HealthHandler(BaseHTTPRequestHandler):
         self.wfile.write(b"FlashDeal bot is alive")
 
     def do_HEAD(self):
-        # ✅ UptimeRobot envoie des requêtes HEAD par défaut
         self.send_response(200)
         self.send_header("Content-Type", "text/plain")
         self.send_header("Content-Length", "0")
@@ -193,7 +232,7 @@ def parse_feed(url: str) -> list[dict]:
         if not amazon_url:
             continue
         deal_id = entry.get("id") or entry.get("link", "")
-        if deal_id in SEEN_DEALS:
+        if db_is_seen(deal_id):
             continue
 
         old_p, new_p = extract_prices_from_text(
@@ -228,8 +267,7 @@ def parse_feed(url: str) -> list[dict]:
 
 # ---------- ENVOI DEALS ----------
 async def send_deal_to_moderation(context: ContextTypes.DEFAULT_TYPE, deal: dict):
-    SEEN_DEALS.add(deal["id"])
-    save_seen(SEEN_DEALS)
+    db_mark_seen(deal["id"])
 
     uid = f"{len(PENDING)+1}-{deal['id'][-6:]}"
     PENDING[uid] = deal
@@ -409,6 +447,9 @@ async def auto_scan_job(context: ContextTypes.DEFAULT_TYPE):
 def main():
     threading.Thread(target=run_health_server, daemon=True).start()
     print("🤖 FlashDeal bot en écoute...", flush=True)
+
+    # ✅ Initialisation Neon au démarrage
+    db_init()
 
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
