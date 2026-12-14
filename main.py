@@ -31,7 +31,7 @@ MOD_GROUP_ID  = int(os.getenv("MOD_GROUP_ID", "0"))
 AFFILIATE_TAG = os.getenv("AFFILIATE_TAG", "blackcroco-21")
 RSS_URL       = os.getenv("RSS_URL", "https://www.dealabs.com/rss/nouveaux")
 PORT          = int(os.getenv("PORT", "10000"))
-SCAN_INTERVAL = int(os.getenv("SCAN_INTERVAL", "1800"))  # 30 min par défaut
+SCAN_INTERVAL = int(os.getenv("SCAN_INTERVAL", "1800"))
 
 # ---------- PERSISTANCE ----------
 SEEN_FILE = Path("seen_deals.json")
@@ -60,7 +60,7 @@ def save_seen(seen: set):
 SEEN_DEALS: set = load_seen()
 
 
-# ---------- SERVEUR HTTP (Render) ----------
+# ---------- SERVEUR HTTP ----------
 class HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
@@ -109,7 +109,6 @@ def extract_prices_from_text(text: str) -> tuple[str | None, str | None]:
 
 
 def scrape_dealabs_prices(url: str) -> tuple[str | None, str | None]:
-    """Scrape la page Dealabs pour récupérer les prix (old, new)."""
     if "dealabs.com" not in url:
         return None, None
     try:
@@ -117,13 +116,11 @@ def scrape_dealabs_prices(url: str) -> tuple[str | None, str | None]:
         if r.status_code != 200:
             return None, None
         soup = BeautifulSoup(r.text, "lxml")
-        # Meta og:description contient souvent le prix
         og = soup.find("meta", attrs={"property": "og:description"})
         if og and og.get("content"):
             old_p, new_p = extract_prices_from_text(og["content"])
             if new_p:
                 return old_p, new_p
-        # Sinon on cherche partout dans le texte
         text = soup.get_text(" ", strip=True)
         return extract_prices_from_text(text)
     except Exception as e:
@@ -137,7 +134,6 @@ def extract_asin(url: str) -> str:
 
 
 def get_amazon_og_image(amazon_url: str) -> str | None:
-    """Récupère l'image Open Graph d'un produit Amazon."""
     try:
         r = requests.get(amazon_url, timeout=10, headers={
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
@@ -196,7 +192,6 @@ def parse_feed(url: str) -> list[dict]:
         old_p, new_p = extract_prices_from_text(
             f"{entry.get('title','')} {entry.get('summary','')}"
         )
-        # Si pas de prix dans le RSS, on scrape la page Dealabs
         if not new_p:
             old_p, new_p = scrape_dealabs_prices(entry.get("link", ""))
 
@@ -226,7 +221,6 @@ def parse_feed(url: str) -> list[dict]:
 
 # ---------- ENVOI DEALS ----------
 async def send_deal_to_moderation(context: ContextTypes.DEFAULT_TYPE, deal: dict):
-    """Envoie un deal dans le groupe de modération avec boutons ✅/❌."""
     SEEN_DEALS.add(deal["id"])
     save_seen(SEEN_DEALS)
 
@@ -347,8 +341,10 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     action, uid = data.split(":", 1)
     deal = PENDING.get(uid)
     if not deal:
-        await query.edit_message_caption("⚠️ Deal introuvable (déjà traité ?).") \
-            if query.message.photo else await query.edit_message_text("⚠️ Deal introuvable.")
+        if query.message.photo:
+            await query.edit_message_caption("⚠️ Deal introuvable (déjà traité ?).")
+        else:
+            await query.edit_message_text("⚠️ Deal introuvable (déjà traité ?).")
         return
 
     if action == "pub":
@@ -370,17 +366,10 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     parse_mode=ParseMode.HTML,
                     reply_markup=build_keyboard(deal),
                 )
-            # Édite le message de modération
             if query.message.photo:
-                await query.edit_message_caption(
-                    caption="✅ Publié sur le canal",
-                    parse_mode=ParseMode.HTML,
-                )
+                await query.edit_message_caption("✅ Publié sur le canal.", parse_mode=ParseMode.HTML)
             else:
-                await query.edit_message_text(
-                    "✅ Publié sur le canal",
-                    parse_mode=ParseMode.HTML,
-                )
+                await query.edit_message_text("✅ Publié sur le canal.", parse_mode=ParseMode.HTML)
         except Exception as e:
             if query.message.photo:
                 await query.edit_message_caption(f"❌ Erreur publication : {e}")
@@ -397,19 +386,22 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await query.edit_message_text("❌ Deal rejeté.")
 
 
-# ---------- JOB AUTO-SCAN ----------
+# ---------- AUTO-SCAN ----------
 async def auto_scan_job(context: ContextTypes.DEFAULT_TYPE):
-    print("⏰ Auto-scan démarré...")
-    deals = parse_feed(RSS_URL)
-    print(f"→ {len(deals)} nouveau(x) deal(s) trouvé(s)")
-    for deal in deals[:5]:  # max 5 par scan pour éviter le spam
-        await send_deal_to_moderation(context, deal)
+    print("⏰ AUTO-SCAN démarré", flush=True)
+    try:
+        deals = parse_feed(RSS_URL)
+        print(f"→ {len(deals)} nouveau(x) deal(s) trouvé(s)", flush=True)
+        for deal in deals[:5]:
+            await send_deal_to_moderation(context, deal)
+    except Exception as e:
+        print(f"❌ Erreur auto-scan : {e}", flush=True)
 
 
 # ---------- MAIN ----------
 def main():
     threading.Thread(target=run_health_server, daemon=True).start()
-    print("🤖 FlashDeal bot en écoute...")
+    print("🤖 FlashDeal bot en écoute...", flush=True)
 
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
@@ -422,16 +414,16 @@ def main():
     app.add_handler(CommandHandler("cancel", cancel_cmd))
     app.add_handler(CallbackQueryHandler(on_callback))
 
-    # Auto-scan toutes les 30 min (premier scan 2 min après le démarrage)
+    # ⏰ Auto-scan : premier dans 10 sec, puis toutes les 30 min
     if app.job_queue:
         app.job_queue.run_repeating(
             auto_scan_job,
             interval=SCAN_INTERVAL,
-            first=120,
+            first=10,
         )
-        print(f"⏰ Auto-scan programmé toutes les {SCAN_INTERVAL//60} min")
+        print(f"⏰ Auto-scan programmé : 1er dans 10 sec, puis toutes les {SCAN_INTERVAL//60} min", flush=True)
     else:
-        print("⚠️ job_queue indisponible — auto-scan désactivé")
+        print("⚠️ job_queue indisponible — auto-scan désactivé", flush=True)
 
     app.run_polling()
 
