@@ -1,12 +1,14 @@
 import os
 import re
+import json
 import html
 import asyncio
 import threading
-from datetime import datetime
+from pathlib import Path
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import feedparser
+import requests
 from bs4 import BeautifulSoup
 from telegram import (
     Update,
@@ -29,14 +31,36 @@ MOD_GROUP_ID  = int(os.getenv("MOD_GROUP_ID", "0"))
 AFFILIATE_TAG = os.getenv("AFFILIATE_TAG", "blackcroco-21")
 RSS_URL       = os.getenv("RSS_URL", "https://www.dealabs.com/rss/nouveaux")
 PORT          = int(os.getenv("PORT", "10000"))
+SCAN_INTERVAL = int(os.getenv("SCAN_INTERVAL", "1800"))  # 30 min par défaut
 
-# Cache anti-doublon (mémoire — perdu au redémarrage, à migrer vers DB plus tard)
-SEEN_DEALS: set[str] = set()
-# Deals en attente de validation : {uid: deal_dict}
+# ---------- PERSISTANCE ----------
+SEEN_FILE = Path("seen_deals.json")
 PENDING: dict[str, dict] = {}
 
 
-# ---------- SERVEUR HTTP (pour Render) ----------
+def load_seen() -> set:
+    if SEEN_FILE.exists():
+        try:
+            return set(json.loads(SEEN_FILE.read_text(encoding="utf-8")))
+        except Exception:
+            return set()
+    return set()
+
+
+def save_seen(seen: set):
+    try:
+        SEEN_FILE.write_text(
+            json.dumps(list(seen)[-500:], ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+    except Exception as e:
+        print(f"⚠️ Impossible de sauvegarder seen_deals: {e}")
+
+
+SEEN_DEALS: set = load_seen()
+
+
+# ---------- SERVEUR HTTP (Render) ----------
 class HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
@@ -53,9 +77,8 @@ def run_health_server():
     server.serve_forever()
 
 
-# ---------- HELPERS DEALS ----------
+# ---------- HELPERS ----------
 def add_affiliate_tag(url: str) -> str:
-    """Ajoute (ou remplace) le tag d'affiliation Amazon dans une URL."""
     if "amazon." not in url:
         return url
     url = re.sub(r"([?&])tag=[^&]*", r"\1", url).rstrip("?&")
@@ -64,7 +87,6 @@ def add_affiliate_tag(url: str) -> str:
 
 
 def extract_amazon_link(entry) -> str | None:
-    """Cherche un lien Amazon dans une entrée RSS Dealabs."""
     link = entry.get("link", "")
     if "amazon." in link:
         return link
@@ -77,9 +99,7 @@ def extract_amazon_link(entry) -> str | None:
     return m.group(0) if m else None
 
 
-def extract_prices(entry) -> tuple[str | None, str | None]:
-    """Essaie d'extraire ancien/nouveau prix depuis titre ou résumé."""
-    text = f"{entry.get('title','')} {entry.get('summary','')}"
+def extract_prices_from_text(text: str) -> tuple[str | None, str | None]:
     prices = re.findall(r"(\d+[.,]\d{2})\s*€", text)
     if len(prices) >= 2:
         return prices[0].replace(".", ","), prices[1].replace(".", ",")
@@ -88,21 +108,62 @@ def extract_prices(entry) -> tuple[str | None, str | None]:
     return None, None
 
 
+def scrape_dealabs_prices(url: str) -> tuple[str | None, str | None]:
+    """Scrape la page Dealabs pour récupérer les prix (old, new)."""
+    if "dealabs.com" not in url:
+        return None, None
+    try:
+        r = requests.get(url, timeout=10, headers={"User-Agent": "Mozilla/5.0"})
+        if r.status_code != 200:
+            return None, None
+        soup = BeautifulSoup(r.text, "lxml")
+        # Meta og:description contient souvent le prix
+        og = soup.find("meta", attrs={"property": "og:description"})
+        if og and og.get("content"):
+            old_p, new_p = extract_prices_from_text(og["content"])
+            if new_p:
+                return old_p, new_p
+        # Sinon on cherche partout dans le texte
+        text = soup.get_text(" ", strip=True)
+        return extract_prices_from_text(text)
+    except Exception as e:
+        print(f"⚠️ Erreur scraping Dealabs: {e}")
+        return None, None
+
+
 def extract_asin(url: str) -> str:
     m = re.search(r"/(?:dp|gp/product)/([A-Z0-9]{10})", url)
     return m.group(1) if m else ""
+
+
+def get_amazon_og_image(amazon_url: str) -> str | None:
+    """Récupère l'image Open Graph d'un produit Amazon."""
+    try:
+        r = requests.get(amazon_url, timeout=10, headers={
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
+        })
+        if r.status_code != 200:
+            return None
+        soup = BeautifulSoup(r.text, "lxml")
+        og = soup.find("meta", attrs={"property": "og:image"})
+        if og and og.get("content"):
+            return og["content"]
+    except Exception as e:
+        print(f"⚠️ Erreur og:image Amazon: {e}")
+    return None
 
 
 def build_caption(deal: dict) -> str:
     title = html.escape(deal["title"][:200])
     lines = [f"🔥 <b>{title}</b>", ""]
     if deal.get("old_price"):
-        lines.append(f"~~{deal['old_price']} €~~")
+        lines.append(f"<s>{deal['old_price']} €</s>")
     if deal.get("price"):
         lines.append(f"💰 <b>{deal['price']} €</b>")
     if deal.get("discount"):
         lines.append(f"📉 <b>-{deal['discount']}%</b>")
-    lines.append("")
+    if deal.get("price") or deal.get("old_price"):
+        lines.append("")
     lines.append(f"🔗 <a href='{deal['affiliate_url']}'>Voir sur Amazon</a>")
     return "\n".join(lines)
 
@@ -131,7 +192,14 @@ def parse_feed(url: str) -> list[dict]:
         deal_id = entry.get("id") or entry.get("link", "")
         if deal_id in SEEN_DEALS:
             continue
-        old_p, new_p = extract_prices(entry)
+
+        old_p, new_p = extract_prices_from_text(
+            f"{entry.get('title','')} {entry.get('summary','')}"
+        )
+        # Si pas de prix dans le RSS, on scrape la page Dealabs
+        if not new_p:
+            old_p, new_p = scrape_dealabs_prices(entry.get("link", ""))
+
         discount = None
         if old_p and new_p:
             try:
@@ -141,6 +209,7 @@ def parse_feed(url: str) -> list[dict]:
                     discount = round((1 - n / o) * 100)
             except ValueError:
                 pass
+
         deals.append({
             "id": deal_id,
             "title": entry.get("title", "Deal Amazon"),
@@ -148,18 +217,57 @@ def parse_feed(url: str) -> list[dict]:
             "price": new_p,
             "discount": discount,
             "affiliate_url": add_affiliate_tag(amazon_url),
+            "amazon_url": amazon_url,
             "asin": extract_asin(amazon_url),
             "source_link": entry.get("link", ""),
         })
     return deals
 
 
+# ---------- ENVOI DEALS ----------
+async def send_deal_to_moderation(context: ContextTypes.DEFAULT_TYPE, deal: dict):
+    """Envoie un deal dans le groupe de modération avec boutons ✅/❌."""
+    SEEN_DEALS.add(deal["id"])
+    save_seen(SEEN_DEALS)
+
+    uid = f"{len(PENDING)+1}-{deal['id'][-6:]}"
+    PENDING[uid] = deal
+
+    keyboard = InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("✅ Publier", callback_data=f"pub:{uid}"),
+            InlineKeyboardButton("❌ Rejeter", callback_data=f"rej:{uid}"),
+        ]
+    ])
+    caption = "🆕 <b>Deal en attente</b>\n\n" + build_caption(deal)
+    image = get_amazon_og_image(deal["amazon_url"])
+
+    try:
+        if image:
+            await context.bot.send_photo(
+                chat_id=MOD_GROUP_ID,
+                photo=image,
+                caption=caption,
+                parse_mode=ParseMode.HTML,
+                reply_markup=keyboard,
+            )
+        else:
+            await context.bot.send_message(
+                chat_id=MOD_GROUP_ID,
+                text=caption,
+                parse_mode=ParseMode.HTML,
+                reply_markup=keyboard,
+            )
+    except Exception as e:
+        print(f"⚠️ Erreur envoi deal modération: {e}")
+
+
 # ---------- COMMANDES ----------
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         "✅ <b>FlashDeal</b> opérationnel !\n\n"
-        "/scan — scanner le flux RSS Dealabs maintenant\n"
-        "/test — envoyer un deal de test sur le canal\n"
+        "/scan — scanner le flux RSS maintenant\n"
+        "/test — deal factice sur le canal\n"
         "/cancel — vider la file d'attente\n"
         "/help — aide",
         parse_mode=ParseMode.HTML,
@@ -169,10 +277,11 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         "📖 <b>Commandes</b>\n\n"
-        "/scan — scanne le flux RSS et envoie les nouveaux deals dans le groupe de modération\n"
-        "/test — envoie un deal factice sur le canal pour tester le rendu\n"
+        "/scan — scanne le flux RSS et envoie les deals dans le groupe de modération\n"
+        "/test — envoie un deal factice sur le canal\n"
         "/cancel — vide la file d'attente\n\n"
-        "Chaque deal arrive dans le groupe avec ✅ Publier / ❌ Rejeter.",
+        "🤖 <b>Auto-scan</b> : toutes les 30 minutes automatiquement.\n"
+        "Chaque deal arrive dans le groupe avec ✅ / ❌.",
         parse_mode=ParseMode.HTML,
     )
 
@@ -193,37 +302,15 @@ async def scan_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     deals = parse_feed(RSS_URL)
 
     if not deals:
-        await update.message.reply_text(
-            "Aucun nouveau deal Amazon trouvé dans le flux.\n"
-            "(Astuce : le flux Dealabs ne contient pas toujours de lien Amazon direct — "
-            "on améliorera ça plus tard.)"
-        )
+        await update.message.reply_text("Aucun nouveau deal Amazon trouvé.")
         return
 
     sent = 0
     for deal in deals[:10]:
-        SEEN_DEALS.add(deal["id"])
-        uid = f"{len(PENDING)+1}-{deal['id'][-6:]}"
-        PENDING[uid] = deal
+        await send_deal_to_moderation(context, deal)
+        sent += 1
 
-        keyboard = InlineKeyboardMarkup([
-            [
-                InlineKeyboardButton("✅ Publier", callback_data=f"pub:{uid}"),
-                InlineKeyboardButton("❌ Rejeter", callback_data=f"rej:{uid}"),
-            ]
-        ])
-        try:
-            await context.bot.send_message(
-                chat_id=MOD_GROUP_ID,
-                text="🆕 <b>Deal en attente</b>\n\n" + build_caption(deal),
-                parse_mode=ParseMode.HTML,
-                reply_markup=keyboard,
-            )
-            sent += 1
-        except Exception as e:
-            await update.message.reply_text(f"❌ Erreur envoi modération : {e}")
-
-    await update.message.reply_text(f"✅ {sent} deal(s) envoyé(s) dans le groupe de modération.")
+    await update.message.reply_text(f"✅ {sent} deal(s) envoyé(s) dans le groupe.")
 
 
 async def test_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -236,6 +323,7 @@ async def test_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "price": "54,99",
         "discount": 45,
         "affiliate_url": f"https://www.amazon.fr/dp/B000TEST00?tag={AFFILIATE_TAG}",
+        "amazon_url": "https://www.amazon.fr/dp/B000TEST00",
         "asin": "B000TEST00",
         "source_link": "#",
     }
@@ -248,7 +336,7 @@ async def test_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text("✅ Deal de test publié sur le canal.")
 
 
-# ---------- CALLBACKS (boutons ✅ / ❌) ----------
+# ---------- CALLBACKS ----------
 async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await query.answer()
@@ -259,30 +347,63 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     action, uid = data.split(":", 1)
     deal = PENDING.get(uid)
     if not deal:
-        await query.edit_message_text("⚠️ Deal introuvable (déjà traité ?).")
+        await query.edit_message_caption("⚠️ Deal introuvable (déjà traité ?).") \
+            if query.message.photo else await query.edit_message_text("⚠️ Deal introuvable.")
         return
 
     if action == "pub":
+        caption = build_caption(deal)
+        image = get_amazon_og_image(deal["amazon_url"])
         try:
-            await context.bot.send_message(
-                chat_id=CHANNEL_ID,
-                text=build_caption(deal),
-                parse_mode=ParseMode.HTML,
-                reply_markup=build_keyboard(deal),
-            )
-            await query.edit_message_text(
-                f"✅ Publié sur le canal\n\n" + build_caption(deal),
-                parse_mode=ParseMode.HTML,
-                reply_markup=None,
-            )
+            if image:
+                await context.bot.send_photo(
+                    chat_id=CHANNEL_ID,
+                    photo=image,
+                    caption=caption,
+                    parse_mode=ParseMode.HTML,
+                    reply_markup=build_keyboard(deal),
+                )
+            else:
+                await context.bot.send_message(
+                    chat_id=CHANNEL_ID,
+                    text=caption,
+                    parse_mode=ParseMode.HTML,
+                    reply_markup=build_keyboard(deal),
+                )
+            # Édite le message de modération
+            if query.message.photo:
+                await query.edit_message_caption(
+                    caption="✅ Publié sur le canal",
+                    parse_mode=ParseMode.HTML,
+                )
+            else:
+                await query.edit_message_text(
+                    "✅ Publié sur le canal",
+                    parse_mode=ParseMode.HTML,
+                )
         except Exception as e:
-            await query.edit_message_text(f"❌ Erreur publication : {e}")
+            if query.message.photo:
+                await query.edit_message_caption(f"❌ Erreur publication : {e}")
+            else:
+                await query.edit_message_text(f"❌ Erreur publication : {e}")
         finally:
             PENDING.pop(uid, None)
 
     elif action == "rej":
         PENDING.pop(uid, None)
-        await query.edit_message_text("❌ Deal rejeté.")
+        if query.message.photo:
+            await query.edit_message_caption("❌ Deal rejeté.")
+        else:
+            await query.edit_message_text("❌ Deal rejeté.")
+
+
+# ---------- JOB AUTO-SCAN ----------
+async def auto_scan_job(context: ContextTypes.DEFAULT_TYPE):
+    print("⏰ Auto-scan démarré...")
+    deals = parse_feed(RSS_URL)
+    print(f"→ {len(deals)} nouveau(x) deal(s) trouvé(s)")
+    for deal in deals[:5]:  # max 5 par scan pour éviter le spam
+        await send_deal_to_moderation(context, deal)
 
 
 # ---------- MAIN ----------
@@ -300,6 +421,17 @@ def main():
     app.add_handler(CommandHandler("test", test_cmd))
     app.add_handler(CommandHandler("cancel", cancel_cmd))
     app.add_handler(CallbackQueryHandler(on_callback))
+
+    # Auto-scan toutes les 30 min (premier scan 2 min après le démarrage)
+    if app.job_queue:
+        app.job_queue.run_repeating(
+            auto_scan_job,
+            interval=SCAN_INTERVAL,
+            first=120,
+        )
+        print(f"⏰ Auto-scan programmé toutes les {SCAN_INTERVAL//60} min")
+    else:
+        print("⚠️ job_queue indisponible — auto-scan désactivé")
 
     app.run_polling()
 
