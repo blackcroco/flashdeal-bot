@@ -54,19 +54,26 @@ def save_seen(seen: set):
             encoding="utf-8",
         )
     except Exception as e:
-        print(f"⚠️ Impossible de sauvegarder seen_deals: {e}")
+        print(f"⚠️ Impossible de sauvegarder seen_deals: {e}", flush=True)
 
 
 SEEN_DEALS: set = load_seen()
 
 
-# ---------- SERVEUR HTTP ----------
+# ---------- SERVEUR HTTP (Render + UptimeRobot) ----------
 class HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
         self.send_header("Content-Type", "text/plain")
         self.end_headers()
         self.wfile.write(b"FlashDeal bot is alive")
+
+    def do_HEAD(self):
+        # ✅ UptimeRobot envoie des requêtes HEAD par défaut
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
     def log_message(self, *args):
         pass
@@ -124,7 +131,7 @@ def scrape_dealabs_prices(url: str) -> tuple[str | None, str | None]:
         text = soup.get_text(" ", strip=True)
         return extract_prices_from_text(text)
     except Exception as e:
-        print(f"⚠️ Erreur scraping Dealabs: {e}")
+        print(f"⚠️ Erreur scraping Dealabs: {e}", flush=True)
         return None, None
 
 
@@ -145,7 +152,7 @@ def get_amazon_og_image(amazon_url: str) -> str | None:
         if og and og.get("content"):
             return og["content"]
     except Exception as e:
-        print(f"⚠️ Erreur og:image Amazon: {e}")
+        print(f"⚠️ Erreur og:image Amazon: {e}", flush=True)
     return None
 
 
@@ -253,7 +260,7 @@ async def send_deal_to_moderation(context: ContextTypes.DEFAULT_TYPE, deal: dict
                 reply_markup=keyboard,
             )
     except Exception as e:
-        print(f"⚠️ Erreur envoi deal modération: {e}")
+        print(f"⚠️ Erreur envoi deal modération: {e}", flush=True)
 
 
 # ---------- COMMANDES ----------
