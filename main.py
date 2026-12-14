@@ -1,4 +1,7 @@
 import os
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
 from telegram import Update
 from telegram.ext import ApplicationBuilder, CommandHandler, ContextTypes
 
@@ -6,7 +9,27 @@ TOKEN        = os.getenv("BOT_TOKEN")
 OWNER_ID     = int(os.getenv("OWNER_ID", "0"))
 CHANNEL_ID   = os.getenv("CHANNEL_ID", "")
 MOD_GROUP_ID = int(os.getenv("MOD_GROUP_ID", "0"))
+PORT         = int(os.getenv("PORT", "8080"))
 
+
+# --- Mini serveur HTTP pour que Render Web Service valide le déploiement ---
+class HealthHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain")
+        self.end_headers()
+        self.wfile.write(b"FlashDeal bot is alive")
+
+    def log_message(self, *args):
+        pass  # silence les logs HTTP
+
+
+def run_health_server():
+    server = HTTPServer(("0.0.0.0", PORT), HealthHandler)
+    server.serve_forever()
+
+
+# --- Handlers Telegram ---
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     chat = update.effective_chat
@@ -17,8 +40,10 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         parse_mode="HTML",
     )
 
+
 async def ping(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text("🏓 Pong !")
+
 
 async def whoami(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat = update.effective_chat
@@ -29,6 +54,7 @@ async def whoami(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"Titre : <b>{chat.title or chat.first_name or '—'}</b>",
         parse_mode="HTML",
     )
+
 
 async def test_canal(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != OWNER_ID:
@@ -44,6 +70,7 @@ async def test_canal(update: Update, context: ContextTypes.DEFAULT_TYPE):
     except Exception as e:
         await update.message.reply_text(f"❌ Erreur : {e}")
 
+
 async def test_groupe(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != OWNER_ID:
         await update.message.reply_text("⛔ Commande réservée au propriétaire.")
@@ -58,7 +85,12 @@ async def test_groupe(update: Update, context: ContextTypes.DEFAULT_TYPE):
     except Exception as e:
         await update.message.reply_text(f"❌ Erreur : {e}")
 
+
 if __name__ == "__main__":
+    # 1) Démarrer le mini-serveur HTTP (en arrière-plan) pour Render
+    threading.Thread(target=run_health_server, daemon=True).start()
+
+    # 2) Démarrer le bot Telegram
     app = ApplicationBuilder().token(TOKEN).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("ping", ping))
