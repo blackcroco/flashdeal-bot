@@ -1,8 +1,10 @@
 import os
 import re
+import json
 import html
 import asyncio
 import threading
+from datetime import datetime, timedelta, date
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import feedparser
@@ -33,13 +35,35 @@ PORT          = int(os.getenv("PORT", "10000"))
 SCAN_INTERVAL = int(os.getenv("SCAN_INTERVAL", "1800"))
 DATABASE_URL  = os.getenv("DATABASE_URL")
 
+# ---------- NICHE & QUOTA ----------
+NICHE_KEYWORDS = [
+    "maison", "cuisine", "beauté", "beaute", "électroménager", "electromenager",
+    "déco", "deco", "jardin", "bricolage", "literie", "meuble", "canapé",
+    "aspirateur", "robot cuiseur", "cafetière", "parfum", "crème", "soin",
+    "cosmétique", "ustensile", "vaisselle", "linge", "rideau", "tapis",
+    "lampe", "outil", "jardinage", "barbecue", "piscine", "chauffage",
+]
+URGENT_KEYWORDS = [
+    "flash", "erreur de prix", "erreur prix", "stock limité", "stock limite",
+    "jusqu'à épuisement", "vente flash", "prix cassé", "prix casse",
+]
+QUOTA_MAX_STANDARD = 5
+QUOTA_MIN_STANDARD = 3
+VALIDITY_HOURS = 4
+NIGHT_START = 23  # heure de début stockage nocturne
+NIGHT_END   = 7   # heure de fin stockage nocturne (envoi à 8h)
+SLOT_MORNING = (8, 10)
+SLOT_NOON    = (12, 14)
+SLOT_EVENING = (18, 20)
+REMINDER_HOUR = 16  # rappel si < 3 deals publiés
+
 PENDING: dict[str, dict] = {}
 
 
-# ---------- NEON (PostgreSQL) ----------
+# ---------- NEON ----------
 def db_connect():
     if not DATABASE_URL:
-        print("⚠️ DATABASE_URL manquant — persistance désactivée", flush=True)
+        print("⚠️ DATABASE_URL manquant", flush=True)
         return None
     try:
         return psycopg2.connect(DATABASE_URL, sslmode="require")
@@ -60,8 +84,24 @@ def db_init():
                     created_at TIMESTAMP DEFAULT NOW()
                 )
             """)
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS daily_stats (
+                    date DATE PRIMARY KEY,
+                    standard_count INTEGER DEFAULT 0,
+                    urgent_count INTEGER DEFAULT 0
+                )
+            """)
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS pending_deals (
+                    uid TEXT PRIMARY KEY,
+                    deal_data JSONB NOT NULL,
+                    created_at TIMESTAMP DEFAULT NOW(),
+                    is_urgent BOOLEAN DEFAULT FALSE,
+                    message_id BIGINT
+                )
+            """)
         conn.commit()
-        print("✅ Table seen_deals prête (Neon)", flush=True)
+        print("✅ Tables Neon prêtes", flush=True)
     except Exception as e:
         print(f"⚠️ Erreur init Neon : {e}", flush=True)
     finally:
@@ -77,7 +117,7 @@ def db_is_seen(deal_id: str) -> bool:
             cur.execute("SELECT 1 FROM seen_deals WHERE deal_id = %s", (deal_id,))
             return cur.fetchone() is not None
     except Exception as e:
-        print(f"⚠️ Erreur db_is_seen : {e}", flush=True)
+        print(f"⚠️ db_is_seen : {e}", flush=True)
         return False
     finally:
         conn.close()
@@ -95,7 +135,135 @@ def db_mark_seen(deal_id: str):
             )
         conn.commit()
     except Exception as e:
-        print(f"⚠️ Erreur db_mark_seen : {e}", flush=True)
+        print(f"⚠️ db_mark_seen : {e}", flush=True)
+    finally:
+        conn.close()
+
+
+def db_get_today_stats() -> tuple[int, int]:
+    """Retourne (standard_count, urgent_count) pour aujourd'hui."""
+    conn = db_connect()
+    if not conn:
+        return 0, 0
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT standard_count, urgent_count FROM daily_stats WHERE date = %s",
+                (date.today(),),
+            )
+            row = cur.fetchone()
+            return (row[0], row[1]) if row else (0, 0)
+    except Exception as e:
+        print(f"⚠️ db_get_today_stats : {e}", flush=True)
+        return 0, 0
+    finally:
+        conn.close()
+
+
+def db_inc_stat(is_urgent: bool):
+    """Incrémente le compteur du jour."""
+    conn = db_connect()
+    if not conn:
+        return
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO daily_stats (date, standard_count, urgent_count) VALUES (%s, %s, %s) "
+                "ON CONFLICT (date) DO UPDATE SET "
+                "standard_count = daily_stats.standard_count + %s, "
+                "urgent_count = daily_stats.urgent_count + %s",
+                (date.today(), 0 if is_urgent else 1, 1 if is_urgent else 0,
+                 0 if is_urgent else 1, 1 if is_urgent else 0),
+            )
+        conn.commit()
+    except Exception as e:
+        print(f"⚠️ db_inc_stat : {e}", flush=True)
+    finally:
+        conn.close()
+
+
+def db_save_pending(uid: str, deal: dict, is_urgent: bool):
+    conn = db_connect()
+    if not conn:
+        return
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO pending_deals (uid, deal_data, is_urgent) VALUES (%s, %s, %s) "
+                "ON CONFLICT (uid) DO NOTHING",
+                (uid, json.dumps(deal), is_urgent),
+            )
+        conn.commit()
+    except Exception as e:
+        print(f"⚠️ db_save_pending : {e}", flush=True)
+    finally:
+        conn.close()
+
+
+def db_update_pending_msg(uid: str, message_id: int):
+    conn = db_connect()
+    if not conn:
+        return
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE pending_deals SET message_id = %s WHERE uid = %s",
+                (message_id, uid),
+            )
+        conn.commit()
+    except Exception as e:
+        print(f"⚠️ db_update_pending_msg : {e}", flush=True)
+    finally:
+        conn.close()
+
+
+def db_remove_pending(uid: str):
+    conn = db_connect()
+    if not conn:
+        return
+    try:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM pending_deals WHERE uid = %s", (uid,))
+        conn.commit()
+    except Exception as e:
+        print(f"⚠️ db_remove_pending : {e}", flush=True)
+    finally:
+        conn.close()
+
+
+def db_get_expired_pending() -> list[dict]:
+    """Retourne les deals pending > 4h (à expirer)."""
+    conn = db_connect()
+    if not conn:
+        return []
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT uid, message_id FROM pending_deals WHERE created_at < NOW() - INTERVAL '%s hours'",
+                (VALIDITY_HOURS,),
+            )
+            return [{"uid": r[0], "message_id": r[1]} for r in cur.fetchall()]
+    except Exception as e:
+        print(f"⚠️ db_get_expired_pending : {e}", flush=True)
+        return []
+    finally:
+        conn.close()
+
+
+def db_get_pending_deal(uid: str) -> dict | None:
+    conn = db_connect()
+    if not conn:
+        return None
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT deal_data, is_urgent, message_id FROM pending_deals WHERE uid = %s", (uid,))
+            row = cur.fetchone()
+            if not row:
+                return None
+            return {"deal": row[0], "is_urgent": row[1], "message_id": row[2]}
+    except Exception as e:
+        print(f"⚠️ db_get_pending_deal : {e}", flush=True)
+        return None
     finally:
         conn.close()
 
@@ -170,7 +338,7 @@ def scrape_dealabs_prices(url: str) -> tuple[str | None, str | None]:
         text = soup.get_text(" ", strip=True)
         return extract_prices_from_text(text)
     except Exception as e:
-        print(f"⚠️ Erreur scraping Dealabs: {e}", flush=True)
+        print(f"⚠️ scraping Dealabs : {e}", flush=True)
         return None, None
 
 
@@ -191,8 +359,37 @@ def get_amazon_og_image(amazon_url: str) -> str | None:
         if og and og.get("content"):
             return og["content"]
     except Exception as e:
-        print(f"⚠️ Erreur og:image Amazon: {e}", flush=True)
+        print(f"⚠️ og:image : {e}", flush=True)
     return None
+
+
+def matches_niche(deal: dict) -> bool:
+    """Vérifie si le deal correspond à la niche Maison/Cuisine/Beauté/..."""
+    text = (deal.get("title", "") + " " + deal.get("source_link", "")).lower()
+    return any(kw in text for kw in NICHE_KEYWORDS)
+
+
+def is_urgent(deal: dict) -> bool:
+    """Détermine si un deal est urgent."""
+    title = deal.get("title", "").lower()
+    if any(kw in title for kw in URGENT_KEYWORDS):
+        return True
+    if deal.get("discount") and deal["discount"] >= 50:
+        return True
+    return False
+
+
+def in_slot() -> bool:
+    """Vérifie si on est dans un créneau horaire de publication."""
+    h = datetime.now().hour
+    return (SLOT_MORNING[0] <= h < SLOT_MORNING[1]) or \
+           (SLOT_NOON[0] <= h < SLOT_NOON[1]) or \
+           (SLOT_EVENING[0] <= h < SLOT_EVENING[1])
+
+
+def is_night() -> bool:
+    h = datetime.now().hour
+    return h >= NIGHT_START or h < NIGHT_END
 
 
 def build_caption(deal: dict) -> str:
@@ -251,7 +448,7 @@ def parse_feed(url: str) -> list[dict]:
             except ValueError:
                 pass
 
-        deals.append({
+        deal = {
             "id": deal_id,
             "title": entry.get("title", "Deal Amazon"),
             "old_price": old_p,
@@ -261,16 +458,39 @@ def parse_feed(url: str) -> list[dict]:
             "amazon_url": amazon_url,
             "asin": extract_asin(amazon_url),
             "source_link": entry.get("link", ""),
-        })
+        }
+        if matches_niche(deal):
+            deals.append(deal)
     return deals
 
 
 # ---------- ENVOI DEALS ----------
 async def send_deal_to_moderation(context: ContextTypes.DEFAULT_TYPE, deal: dict):
-    db_mark_seen(deal["id"])
+    urgent = is_urgent(deal)
+    standard_count, _ = db_get_today_stats()
 
-    uid = f"{len(PENDING)+1}-{deal['id'][-6:]}"
-    PENDING[uid] = deal
+    # Blocage quota standard (hors urgents)
+    if not urgent and standard_count >= QUOTA_MAX_STANDARD:
+        print(f"⏸️ Quota standard atteint ({standard_count}/{QUOTA_MAX_STANDARD}), deal ignoré", flush=True)
+        return
+
+    # Blocage hors créneaux (sauf urgents)
+    if not urgent and not in_slot():
+        print(f"⏸️ Hors créneau, deal standard ignoré", flush=True)
+        return
+
+    # Stockage nocturne (urgents entre 23h-7h)
+    if urgent and is_night():
+        uid = f"night-{deal['id'][-8:]}"
+        db_mark_seen(deal["id"])
+        db_save_pending(uid, deal, True)
+        print(f"🌙 Deal urgent stocké pour 8h : {deal['title'][:50]}", flush=True)
+        return
+
+    # Envoi normal
+    db_mark_seen(deal["id"])
+    uid = f"{'u' if urgent else 's'}-{deal['id'][-8:]}"
+    db_save_pending(uid, deal, urgent)
 
     keyboard = InlineKeyboardMarkup([
         [
@@ -278,12 +498,13 @@ async def send_deal_to_moderation(context: ContextTypes.DEFAULT_TYPE, deal: dict
             InlineKeyboardButton("❌ Rejeter", callback_data=f"rej:{uid}"),
         ]
     ])
-    caption = "🆕 <b>Deal en attente</b>\n\n" + build_caption(deal)
+    prefix = "⚡ <b>DEAL URGENT</b>\n\n" if urgent else "🆕 <b>Deal en attente</b>\n\n"
+    caption = prefix + build_caption(deal)
     image = get_amazon_og_image(deal["amazon_url"])
 
     try:
         if image:
-            await context.bot.send_photo(
+            msg = await context.bot.send_photo(
                 chat_id=MOD_GROUP_ID,
                 photo=image,
                 caption=caption,
@@ -291,24 +512,28 @@ async def send_deal_to_moderation(context: ContextTypes.DEFAULT_TYPE, deal: dict
                 reply_markup=keyboard,
             )
         else:
-            await context.bot.send_message(
+            msg = await context.bot.send_message(
                 chat_id=MOD_GROUP_ID,
                 text=caption,
                 parse_mode=ParseMode.HTML,
                 reply_markup=keyboard,
             )
+        db_update_pending_msg(uid, msg.message_id)
     except Exception as e:
-        print(f"⚠️ Erreur envoi deal modération: {e}", flush=True)
+        print(f"⚠️ envoi deal : {e}", flush=True)
 
 
 # ---------- COMMANDES ----------
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    s, u = db_get_today_stats()
     await update.message.reply_text(
-        "✅ <b>FlashDeal</b> opérationnel !\n\n"
-        "/scan — scanner le flux RSS maintenant\n"
-        "/test — deal factice sur le canal\n"
-        "/cancel — vider la file d'attente\n"
-        "/help — aide",
+        f"✅ <b>FlashDeal</b> opérationnel !\n\n"
+        f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
+        f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n\n"
+        f"/scan — scanner maintenant\n"
+        f"/test — deal factice\n"
+        f"/cancel — vider la file\n"
+        f"/help — aide",
         parse_mode=ParseMode.HTML,
     )
 
@@ -316,11 +541,14 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         "📖 <b>Commandes</b>\n\n"
-        "/scan — scanne le flux RSS et envoie les deals dans le groupe de modération\n"
-        "/test — envoie un deal factice sur le canal\n"
+        "/scan — scanne le flux RSS\n"
+        "/test — deal factice sur le canal\n"
         "/cancel — vide la file d'attente\n\n"
-        "🤖 <b>Auto-scan</b> : toutes les 30 minutes automatiquement.\n"
-        "Chaque deal arrive dans le groupe avec ✅ / ❌.",
+        "🤖 <b>Auto</b> :\n"
+        "• Urgents → immédiat (même la nuit, groupés à 8h)\n"
+        "• Standards → créneaux 8-10h, 12-14h, 18-20h\n"
+        "• Max 5 standards/jour\n"
+        "• Validité 4h (puis ⏰ Expiré)",
         parse_mode=ParseMode.HTML,
     )
 
@@ -334,22 +562,20 @@ async def cancel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def scan_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != OWNER_ID:
-        await update.message.reply_text("⛔ Commande réservée au propriétaire.")
+        await update.message.reply_text("⛔ Réservé au propriétaire.")
         return
 
-    await update.message.reply_text("🔎 Scan du flux en cours...")
+    await update.message.reply_text("🔎 Scan en cours...")
     deals = parse_feed(RSS_URL)
-
     if not deals:
-        await update.message.reply_text("Aucun nouveau deal Amazon trouvé.")
+        await update.message.reply_text("Aucun nouveau deal dans la niche.")
         return
 
     sent = 0
     for deal in deals[:10]:
         await send_deal_to_moderation(context, deal)
         sent += 1
-
-    await update.message.reply_text(f"✅ {sent} deal(s) envoyé(s) dans le groupe.")
+    await update.message.reply_text(f"✅ {sent} deal(s) traité(s).")
 
 
 async def test_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -357,10 +583,10 @@ async def test_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     fake = {
         "id": "test",
-        "title": "Casque Bluetooth XYZ — Réduction 45%",
-        "old_price": "99,99",
-        "price": "54,99",
-        "discount": 45,
+        "title": "Robot cuiseur Moulinex — Test",
+        "old_price": "199,99",
+        "price": "89,99",
+        "discount": 55,
         "affiliate_url": f"https://www.amazon.fr/dp/B000TEST00?tag={AFFILIATE_TAG}",
         "amazon_url": "https://www.amazon.fr/dp/B000TEST00",
         "asin": "B000TEST00",
@@ -372,7 +598,7 @@ async def test_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         parse_mode=ParseMode.HTML,
         reply_markup=build_keyboard(fake),
     )
-    await update.message.reply_text("✅ Deal de test publié sur le canal.")
+    await update.message.reply_text("✅ Deal de test publié.")
 
 
 # ---------- CALLBACKS ----------
@@ -384,13 +610,17 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if ":" not in data:
         return
     action, uid = data.split(":", 1)
-    deal = PENDING.get(uid)
-    if not deal:
-        if query.message.photo:
-            await query.edit_message_caption("⚠️ Deal introuvable (déjà traité ?).")
-        else:
-            await query.edit_message_text("⚠️ Deal introuvable (déjà traité ?).")
+
+    pending = db_get_pending_deal(uid)
+    if not pending:
+        try:
+            await query.message.delete()
+        except Exception:
+            pass
         return
+
+    deal = pending["deal"]
+    is_urg = pending["is_urgent"]
 
     if action == "pub":
         caption = build_caption(deal)
@@ -411,36 +641,135 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     parse_mode=ParseMode.HTML,
                     reply_markup=build_keyboard(deal),
                 )
-            if query.message.photo:
-                await query.edit_message_caption("✅ Publié sur le canal.", parse_mode=ParseMode.HTML)
-            else:
-                await query.edit_message_text("✅ Publié sur le canal.", parse_mode=ParseMode.HTML)
-        except Exception as e:
-            if query.message.photo:
-                await query.edit_message_caption(f"❌ Erreur publication : {e}")
-            else:
-                await query.edit_message_text(f"❌ Erreur publication : {e}")
-        finally:
+
+            db_inc_stat(is_urg)
+            db_remove_pending(uid)
             PENDING.pop(uid, None)
 
+            # Message de félicitations si quota max atteint
+            if not is_urg:
+                s, _ = db_get_today_stats()
+                if s >= QUOTA_MAX_STANDARD:
+                    await context.bot.send_message(
+                        chat_id=MOD_GROUP_ID,
+                        text=f"🎉 <b>Félicitations !</b>\n\nVous avez publié {s} deals aujourd'hui. Quota atteint, reprise demain à 8h.",
+                        parse_mode=ParseMode.HTML,
+                    )
+
+            # Supprime le message de modération
+            try:
+                await query.message.delete()
+            except Exception:
+                pass
+        except Exception as e:
+            await query.message.reply_text(f"❌ Erreur publication : {e}")
+
     elif action == "rej":
+        db_remove_pending(uid)
         PENDING.pop(uid, None)
-        if query.message.photo:
-            await query.edit_message_caption("❌ Deal rejeté.")
-        else:
-            await query.edit_message_text("❌ Deal rejeté.")
+        # Suppression immédiate du message rejeté
+        try:
+            await query.message.delete()
+        except Exception:
+            pass
 
 
 # ---------- AUTO-SCAN ----------
 async def auto_scan_job(context: ContextTypes.DEFAULT_TYPE):
     print("⏰ AUTO-SCAN démarré", flush=True)
     try:
+        # À 8h → débloque les deals stockés la nuit
+        if datetime.now().hour == 8:
+            await flush_night_deals(context)
+
         deals = parse_feed(RSS_URL)
-        print(f"→ {len(deals)} nouveau(x) deal(s) trouvé(s)", flush=True)
+        print(f"→ {len(deals)} deal(s) niche trouvé(s)", flush=True)
         for deal in deals[:5]:
             await send_deal_to_moderation(context, deal)
     except Exception as e:
-        print(f"❌ Erreur auto-scan : {e}", flush=True)
+        print(f"❌ auto-scan : {e}", flush=True)
+
+
+async def flush_night_deals(context: ContextTypes.DEFAULT_TYPE):
+    """Envoie en rafale les deals urgents stockés la nuit."""
+    conn = db_connect()
+    if not conn:
+        return
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT uid, deal_data FROM pending_deals WHERE uid LIKE 'night-%'"
+            )
+            rows = cur.fetchall()
+        for uid, deal_data in rows:
+            deal = deal_data if isinstance(deal_data, dict) else json.loads(deal_data)
+            keyboard = InlineKeyboardMarkup([
+                [
+                    InlineKeyboardButton("✅ Publier", callback_data=f"pub:{uid}"),
+                    InlineKeyboardButton("❌ Rejeter", callback_data=f"rej:{uid}"),
+                ]
+            ])
+            caption = "⚡ <b>DEAL URGENT (nuit)</b>\n\n" + build_caption(deal)
+            image = get_amazon_og_image(deal["amazon_url"])
+            try:
+                if image:
+                    msg = await context.bot.send_photo(
+                        chat_id=MOD_GROUP_ID,
+                        photo=image,
+                        caption=caption,
+                        parse_mode=ParseMode.HTML,
+                        reply_markup=keyboard,
+                    )
+                else:
+                    msg = await context.bot.send_message(
+                        chat_id=MOD_GROUP_ID,
+                        text=caption,
+                        parse_mode=ParseMode.HTML,
+                        reply_markup=keyboard,
+                    )
+                db_update_pending_msg(uid, msg.message_id)
+            except Exception as e:
+                print(f"⚠️ flush night : {e}", flush=True)
+    finally:
+        conn.close()
+
+
+async def expire_job(context: ContextTypes.DEFAULT_TYPE):
+    """Expire les deals non validés > 4h."""
+    expired = db_get_expired_pending()
+    for item in expired:
+        uid = item["uid"]
+        msg_id = item["message_id"]
+        if msg_id:
+            try:
+                await context.bot.edit_message_caption(
+                    chat_id=MOD_GROUP_ID,
+                    message_id=msg_id,
+                    caption="⏰ <b>Deal expiré</b> (plus de 4h sans validation)",
+                    parse_mode=ParseMode.HTML,
+                )
+            except Exception:
+                pass
+        db_remove_pending(uid)
+        PENDING.pop(uid, None)
+    if expired:
+        print(f"⏰ {len(expired)} deal(s) expiré(s)", flush=True)
+
+
+async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
+    """Rappel à 16h si < 3 deals publiés."""
+    s, _ = db_get_today_stats()
+    if s < QUOTA_MIN_STANDARD:
+        remaining = QUOTA_MIN_STANDARD - s
+        await context.bot.send_message(
+            chat_id=MOD_GROUP_ID,
+            text=f"⚠️ <b>Rappel</b>\n\nSeulement {s} deal(s) publié(s) aujourd'hui. Objectif : {QUOTA_MIN_STANDARD}. Il manque {remaining} deal(s).",
+            parse_mode=ParseMode.HTML,
+        )
+        # Force un scan de secours
+        deals = parse_feed(RSS_URL)
+        for deal in deals[:3]:
+            await send_deal_to_moderation(context, deal)
 
 
 # ---------- MAIN ----------
@@ -448,7 +777,6 @@ def main():
     threading.Thread(target=run_health_server, daemon=True).start()
     print("🤖 FlashDeal bot en écoute...", flush=True)
 
-    # ✅ Initialisation Neon au démarrage
     db_init()
 
     loop = asyncio.new_event_loop()
@@ -462,16 +790,18 @@ def main():
     app.add_handler(CommandHandler("cancel", cancel_cmd))
     app.add_handler(CallbackQueryHandler(on_callback))
 
-    # ⏰ Auto-scan : premier dans 10 sec, puis toutes les 30 min
     if app.job_queue:
-        app.job_queue.run_repeating(
-            auto_scan_job,
-            interval=SCAN_INTERVAL,
-            first=10,
-        )
-        print(f"⏰ Auto-scan programmé : 1er dans 10 sec, puis toutes les {SCAN_INTERVAL//60} min", flush=True)
+        # Auto-scan toutes les 30 min
+        app.job_queue.run_repeating(auto_scan_job, interval=SCAN_INTERVAL, first=10)
+        # Vérification expiration toutes les 15 min
+        app.job_queue.run_repeating(expire_job, interval=900, first=60)
+        # Rappel à 16h
+        app.job_queue.run_daily(reminder_job, time=datetime.now().replace(hour=REMINDER_HOUR, minute=0, second=0, microsecond=0).time())
+        # Flush nocturne à 8h
+        app.job_queue.run_daily(flush_night_deals, time=datetime.now().replace(hour=8, minute=0, second=0, microsecond=0).time())
+        print("⏰ Jobs programmés : auto-scan 30 min, expiration 15 min, rappel 16h, flush 8h", flush=True)
     else:
-        print("⚠️ job_queue indisponible — auto-scan désactivé", flush=True)
+        print("⚠️ job_queue indisponible", flush=True)
 
     app.run_polling()
 
