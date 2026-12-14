@@ -1,4 +1,5 @@
 import os
+import asyncio
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -12,7 +13,6 @@ MOD_GROUP_ID = int(os.getenv("MOD_GROUP_ID", "0"))
 PORT         = int(os.getenv("PORT", "8080"))
 
 
-# --- Mini serveur HTTP pour que Render Web Service valide le déploiement ---
 class HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
@@ -21,7 +21,7 @@ class HealthHandler(BaseHTTPRequestHandler):
         self.wfile.write(b"FlashDeal bot is alive")
 
     def log_message(self, *args):
-        pass  # silence les logs HTTP
+        pass
 
 
 def run_health_server():
@@ -29,7 +29,6 @@ def run_health_server():
     server.serve_forever()
 
 
-# --- Handlers Telegram ---
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     chat = update.effective_chat
@@ -86,11 +85,11 @@ async def test_groupe(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(f"❌ Erreur : {e}")
 
 
-if __name__ == "__main__":
-    # 1) Démarrer le mini-serveur HTTP (en arrière-plan) pour Render
-    threading.Thread(target=run_health_server, daemon=True).start()
+def run_bot():
+    # ⚠️ Correction : créer et définir une boucle d'événements pour ce thread
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
 
-    # 2) Démarrer le bot Telegram
     app = ApplicationBuilder().token(TOKEN).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("ping", ping))
@@ -99,3 +98,16 @@ if __name__ == "__main__":
     app.add_handler(CommandHandler("test_groupe", test_groupe))
     print("🤖 FlashDeal bot en écoute...")
     app.run_polling()
+
+
+if __name__ == "__main__":
+    # 1) Démarrer le mini-serveur HTTP pour Render
+    threading.Thread(target=run_health_server, daemon=True).start()
+
+    # 2) Démarrer le bot dans un thread avec sa propre boucle d'événements
+    threading.Thread(target=run_bot, daemon=True).start()
+
+    # 3) Garder le processus principal en vie
+    import time
+    while True:
+        time.sleep(60)
