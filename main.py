@@ -1,19 +1,42 @@
 import os
+import re
+import html
 import asyncio
 import threading
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-from telegram import Update
-from telegram.ext import ApplicationBuilder, CommandHandler, ContextTypes
+import feedparser
+from bs4 import BeautifulSoup
+from telegram import (
+    Update,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+)
+from telegram.constants import ParseMode
+from telegram.ext import (
+    ApplicationBuilder,
+    CommandHandler,
+    CallbackQueryHandler,
+    ContextTypes,
+)
 
-TOKEN        = os.getenv("BOT_TOKEN")
-OWNER_ID     = int(os.getenv("OWNER_ID", "0"))
-CHANNEL_ID   = os.getenv("CHANNEL_ID", "")
-MOD_GROUP_ID = int(os.getenv("MOD_GROUP_ID", "0"))
-PORT         = int(os.getenv("PORT", "10000"))
+# ---------- CONFIG ----------
+TOKEN         = os.getenv("BOT_TOKEN")
+OWNER_ID      = int(os.getenv("OWNER_ID", "0"))
+CHANNEL_ID    = os.getenv("CHANNEL_ID", "")
+MOD_GROUP_ID  = int(os.getenv("MOD_GROUP_ID", "0"))
+AFFILIATE_TAG = os.getenv("AFFILIATE_TAG", "blackcroco-21")
+RSS_URL       = os.getenv("RSS_URL", "https://www.dealabs.com/rss/nouveaux")
+PORT          = int(os.getenv("PORT", "10000"))
+
+# Cache anti-doublon (mémoire — perdu au redémarrage, à migrer vers DB plus tard)
+SEEN_DEALS: set[str] = set()
+# Deals en attente de validation : {uid: deal_dict}
+PENDING: dict[str, dict] = {}
 
 
-# ---------- Serveur HTTP minimal pour Render ----------
+# ---------- SERVEUR HTTP (pour Render) ----------
 class HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
@@ -30,87 +53,255 @@ def run_health_server():
     server.serve_forever()
 
 
-# ---------- Handlers Telegram ----------
+# ---------- HELPERS DEALS ----------
+def add_affiliate_tag(url: str) -> str:
+    """Ajoute (ou remplace) le tag d'affiliation Amazon dans une URL."""
+    if "amazon." not in url:
+        return url
+    url = re.sub(r"([?&])tag=[^&]*", r"\1", url).rstrip("?&")
+    sep = "&" if "?" in url else "?"
+    return f"{url}{sep}tag={AFFILIATE_TAG}"
+
+
+def extract_amazon_link(entry) -> str | None:
+    """Cherche un lien Amazon dans une entrée RSS Dealabs."""
+    link = entry.get("link", "")
+    if "amazon." in link:
+        return link
+    content = entry.get("summary", "") or ""
+    soup = BeautifulSoup(content, "html.parser")
+    for a in soup.find_all("a", href=True):
+        if "amazon." in a["href"]:
+            return a["href"]
+    m = re.search(r"https?://[^\s\"']*amazon\.[^\s\"']*", content)
+    return m.group(0) if m else None
+
+
+def extract_prices(entry) -> tuple[str | None, str | None]:
+    """Essaie d'extraire ancien/nouveau prix depuis titre ou résumé."""
+    text = f"{entry.get('title','')} {entry.get('summary','')}"
+    prices = re.findall(r"(\d+[.,]\d{2})\s*€", text)
+    if len(prices) >= 2:
+        return prices[0].replace(".", ","), prices[1].replace(".", ",")
+    if len(prices) == 1:
+        return None, prices[0].replace(".", ",")
+    return None, None
+
+
+def extract_asin(url: str) -> str:
+    m = re.search(r"/(?:dp|gp/product)/([A-Z0-9]{10})", url)
+    return m.group(1) if m else ""
+
+
+def build_caption(deal: dict) -> str:
+    title = html.escape(deal["title"][:200])
+    lines = [f"🔥 <b>{title}</b>", ""]
+    if deal.get("old_price"):
+        lines.append(f"~~{deal['old_price']} €~~")
+    if deal.get("price"):
+        lines.append(f"💰 <b>{deal['price']} €</b>")
+    if deal.get("discount"):
+        lines.append(f"📉 <b>-{deal['discount']}%</b>")
+    lines.append("")
+    lines.append(f"🔗 <a href='{deal['affiliate_url']}'>Voir sur Amazon</a>")
+    return "\n".join(lines)
+
+
+def build_keyboard(deal: dict) -> InlineKeyboardMarkup:
+    buttons = [
+        [InlineKeyboardButton("🛒 Voir sur Amazon", url=deal["affiliate_url"])],
+    ]
+    if deal.get("asin"):
+        buttons.append([
+            InlineKeyboardButton(
+                "📊 Historique prix",
+                url=f"https://keepa.com/#!product/1-{deal['asin']}",
+            )
+        ])
+    return InlineKeyboardMarkup(buttons)
+
+
+def parse_feed(url: str) -> list[dict]:
+    feed = feedparser.parse(url)
+    deals = []
+    for entry in feed.entries:
+        amazon_url = extract_amazon_link(entry)
+        if not amazon_url:
+            continue
+        deal_id = entry.get("id") or entry.get("link", "")
+        if deal_id in SEEN_DEALS:
+            continue
+        old_p, new_p = extract_prices(entry)
+        discount = None
+        if old_p and new_p:
+            try:
+                o = float(old_p.replace(",", "."))
+                n = float(new_p.replace(",", "."))
+                if o > n:
+                    discount = round((1 - n / o) * 100)
+            except ValueError:
+                pass
+        deals.append({
+            "id": deal_id,
+            "title": entry.get("title", "Deal Amazon"),
+            "old_price": old_p,
+            "price": new_p,
+            "discount": discount,
+            "affiliate_url": add_affiliate_tag(amazon_url),
+            "asin": extract_asin(amazon_url),
+            "source_link": entry.get("link", ""),
+        })
+    return deals
+
+
+# ---------- COMMANDES ----------
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user = update.effective_user
-    chat = update.effective_chat
     await update.message.reply_text(
-        f"✅ <b>FlashDeal</b> en ligne !\n\n"
-        f"👤 Ton ID : <code>{user.id}</code>\n"
-        f"💬 Chat : <code>{chat.id}</code> ({chat.type})",
-        parse_mode="HTML",
+        "✅ <b>FlashDeal</b> opérationnel !\n\n"
+        "/scan — scanner le flux RSS Dealabs maintenant\n"
+        "/test — envoyer un deal de test sur le canal\n"
+        "/cancel — vider la file d'attente\n"
+        "/help — aide",
+        parse_mode=ParseMode.HTML,
     )
 
 
-async def ping(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("🏓 Pong !")
-
-
-async def whoami(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    chat = update.effective_chat
+async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
-        f"💬 <b>Infos de ce chat</b>\n\n"
-        f"ID : <code>{chat.id}</code>\n"
-        f"Type : <code>{chat.type}</code>\n"
-        f"Titre : <b>{chat.title or chat.first_name or '—'}</b>",
-        parse_mode="HTML",
+        "📖 <b>Commandes</b>\n\n"
+        "/scan — scanne le flux RSS et envoie les nouveaux deals dans le groupe de modération\n"
+        "/test — envoie un deal factice sur le canal pour tester le rendu\n"
+        "/cancel — vide la file d'attente\n\n"
+        "Chaque deal arrive dans le groupe avec ✅ Publier / ❌ Rejeter.",
+        parse_mode=ParseMode.HTML,
     )
 
 
-async def test_canal(update: Update, context: ContextTypes.DEFAULT_TYPE):
+async def cancel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != OWNER_ID:
+        return
+    PENDING.clear()
+    await update.message.reply_text("🗑️ File d'attente vidée.")
+
+
+async def scan_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != OWNER_ID:
         await update.message.reply_text("⛔ Commande réservée au propriétaire.")
         return
-    try:
-        await context.bot.send_message(
-            chat_id=CHANNEL_ID,
-            text="🧪 <b>Test FlashDeal</b>\n\nSi tu vois ce message, le bot peut publier sur le canal ✅",
-            parse_mode="HTML",
+
+    await update.message.reply_text("🔎 Scan du flux en cours...")
+    deals = parse_feed(RSS_URL)
+
+    if not deals:
+        await update.message.reply_text(
+            "Aucun nouveau deal Amazon trouvé dans le flux.\n"
+            "(Astuce : le flux Dealabs ne contient pas toujours de lien Amazon direct — "
+            "on améliorera ça plus tard.)"
         )
-        await update.message.reply_text("✅ Message de test envoyé sur le canal.")
-    except Exception as e:
-        await update.message.reply_text(f"❌ Erreur : {e}")
-
-
-async def test_groupe(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if update.effective_user.id != OWNER_ID:
-        await update.message.reply_text("⛔ Commande réservée au propriétaire.")
         return
-    try:
-        await context.bot.send_message(
-            chat_id=MOD_GROUP_ID,
-            text="🧪 <b>Test modération FlashDeal</b>\n\nSi tu vois ce message, le bot peut écrire dans le groupe ✅",
-            parse_mode="HTML",
-        )
-        await update.message.reply_text("✅ Message de test envoyé dans le groupe.")
-    except Exception as e:
-        await update.message.reply_text(f"❌ Erreur : {e}")
+
+    sent = 0
+    for deal in deals[:10]:
+        SEEN_DEALS.add(deal["id"])
+        uid = f"{len(PENDING)+1}-{deal['id'][-6:]}"
+        PENDING[uid] = deal
+
+        keyboard = InlineKeyboardMarkup([
+            [
+                InlineKeyboardButton("✅ Publier", callback_data=f"pub:{uid}"),
+                InlineKeyboardButton("❌ Rejeter", callback_data=f"rej:{uid}"),
+            ]
+        ])
+        try:
+            await context.bot.send_message(
+                chat_id=MOD_GROUP_ID,
+                text="🆕 <b>Deal en attente</b>\n\n" + build_caption(deal),
+                parse_mode=ParseMode.HTML,
+                reply_markup=keyboard,
+            )
+            sent += 1
+        except Exception as e:
+            await update.message.reply_text(f"❌ Erreur envoi modération : {e}")
+
+    await update.message.reply_text(f"✅ {sent} deal(s) envoyé(s) dans le groupe de modération.")
 
 
-# ---------- Main ----------
+async def test_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != OWNER_ID:
+        return
+    fake = {
+        "id": "test",
+        "title": "Casque Bluetooth XYZ — Réduction 45%",
+        "old_price": "99,99",
+        "price": "54,99",
+        "discount": 45,
+        "affiliate_url": f"https://www.amazon.fr/dp/B000TEST00?tag={AFFILIATE_TAG}",
+        "asin": "B000TEST00",
+        "source_link": "#",
+    }
+    await context.bot.send_message(
+        chat_id=CHANNEL_ID,
+        text=build_caption(fake),
+        parse_mode=ParseMode.HTML,
+        reply_markup=build_keyboard(fake),
+    )
+    await update.message.reply_text("✅ Deal de test publié sur le canal.")
+
+
+# ---------- CALLBACKS (boutons ✅ / ❌) ----------
+async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+
+    data = query.data
+    if ":" not in data:
+        return
+    action, uid = data.split(":", 1)
+    deal = PENDING.get(uid)
+    if not deal:
+        await query.edit_message_text("⚠️ Deal introuvable (déjà traité ?).")
+        return
+
+    if action == "pub":
+        try:
+            await context.bot.send_message(
+                chat_id=CHANNEL_ID,
+                text=build_caption(deal),
+                parse_mode=ParseMode.HTML,
+                reply_markup=build_keyboard(deal),
+            )
+            await query.edit_message_text(
+                f"✅ Publié sur le canal\n\n" + build_caption(deal),
+                parse_mode=ParseMode.HTML,
+                reply_markup=None,
+            )
+        except Exception as e:
+            await query.edit_message_text(f"❌ Erreur publication : {e}")
+        finally:
+            PENDING.pop(uid, None)
+
+    elif action == "rej":
+        PENDING.pop(uid, None)
+        await query.edit_message_text("❌ Deal rejeté.")
+
+
+# ---------- MAIN ----------
 def main():
-    # 1) Serveur HTTP pour Render (thread daemon, non bloquant)
     threading.Thread(target=run_health_server, daemon=True).start()
-
-    # 2) Bot Telegram dans le thread principal
     print("🤖 FlashDeal bot en écoute...")
-    try:
-        # On force une boucle d'événements pour Python 3.14+
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
 
-        app = ApplicationBuilder().token(TOKEN).build()
-        app.add_handler(CommandHandler("start", start))
-        app.add_handler(CommandHandler("ping", ping))
-        app.add_handler(CommandHandler("whoami", whoami))
-        app.add_handler(CommandHandler("test_canal", test_canal))
-        app.add_handler(CommandHandler("test_groupe", test_groupe))
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
 
-        app.run_polling()
-    except Exception as e:
-        import traceback
-        print(f"❌ BOT CRASH: {e}")
-        traceback.print_exc()
+    app = ApplicationBuilder().token(TOKEN).build()
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("help", help_cmd))
+    app.add_handler(CommandHandler("scan", scan_cmd))
+    app.add_handler(CommandHandler("test", test_cmd))
+    app.add_handler(CommandHandler("cancel", cancel_cmd))
+    app.add_handler(CallbackQueryHandler(on_callback))
+
+    app.run_polling()
 
 
 if __name__ == "__main__":
