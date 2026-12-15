@@ -30,13 +30,23 @@ OWNER_ID      = int(os.getenv("OWNER_ID", "0"))
 CHANNEL_ID    = os.getenv("CHANNEL_ID", "")
 MOD_GROUP_ID  = int(os.getenv("MOD_GROUP_ID", "0"))
 AFFILIATE_TAG = os.getenv("AFFILIATE_TAG", "blackcroco-21")
-RSS_URL       = os.getenv("RSS_URL", "https://www.dealabs.com/rss/nouveaux")
 PORT          = int(os.getenv("PORT", "10000"))
 SCAN_INTERVAL = int(os.getenv("SCAN_INTERVAL", "1800"))
 DATABASE_URL  = os.getenv("DATABASE_URL")
 IG_USER_ID    = os.getenv("IG_USER_ID", "")
 IG_ACCESS_TOKEN = os.getenv("IG_ACCESS_TOKEN", "")
 IG_GRAPH_URL  = "https://graph.instagram.com/v21.0"
+
+# ---------- SOURCES RSS (multi-flux) ----------
+RSS_URLS = [
+    os.getenv("RSS_URL", "https://www.dealabs.com/rss/nouveaux"),
+    "https://www.dealabs.com/rss/maison",
+    "https://www.dealabs.com/rss/cuisine",
+    "https://www.dealabs.com/rss/beaute",
+    "https://www.dealabs.com/rss/electromenager",
+    "https://www.dealabs.com/rss/bricolage",
+    "https://www.dealabs.com/rss/jardin",
+]
 
 # ---------- NICHE & QUOTA ----------
 NICHE_KEYWORDS = [
@@ -288,7 +298,6 @@ def db_get_pending_deal(uid: str) -> dict | None:
 
 
 def db_save_published(deal: dict, image_url: str | None):
-    """Sauvegarde un deal validé pour le mini-site."""
     conn = db_connect()
     if not conn:
         return
@@ -323,7 +332,6 @@ def db_save_published(deal: dict, image_url: str | None):
 
 
 def db_get_published(limit: int = 50) -> list[dict]:
-    """Récupère les derniers deals publiés pour le mini-site."""
     conn = db_connect()
     if not conn:
         return []
@@ -361,7 +369,6 @@ def db_get_published(limit: int = 50) -> list[dict]:
 
 # ---------- INSTAGRAM ----------
 def get_hashtags(title: str) -> str:
-    """Génère des hashtags selon le titre du deal."""
     title_lower = title.lower()
     hashtags = ["#bonplan", "#amazon", "#dealdujour", "#flashdeal", "#promo", "#bonsplans"]
     
@@ -375,14 +382,11 @@ def get_hashtags(title: str) -> str:
         hashtags += ["#electromenager", "#electro"]
     if any(w in title_lower for w in ["jardin", "outil", "barbecue", "piscine", "tondeuse"]):
         hashtags += ["#jardin", "#jardinage", "#bricolage"]
-    if any(w in title_lower for w in ["ampoule", "éclairage", "led"]):
-        hashtags += ["#eclairage", "#led"]
     
     return " ".join(hashtags[:15])
 
 
 def publish_to_instagram(deal: dict, image_url: str | None) -> bool:
-    """Publie sur Instagram (post feed avec image + légende)."""
     if not IG_USER_ID or not IG_ACCESS_TOKEN:
         print("⚠️ Instagram non configuré", flush=True)
         return False
@@ -390,7 +394,6 @@ def publish_to_instagram(deal: dict, image_url: str | None) -> bool:
         print("⚠️ Pas d'image pour Instagram", flush=True)
         return False
 
-    # Légende
     title = deal["title"][:200]
     lines = [f"🔥 {title}", ""]
     if deal.get("old_price"):
@@ -406,7 +409,6 @@ def publish_to_instagram(deal: dict, image_url: str | None) -> bool:
     caption = "\n".join(lines)
 
     try:
-        # 1. Créer le container média
         r1 = requests.post(
             f"{IG_GRAPH_URL}/{IG_USER_ID}/media",
             data={
@@ -422,7 +424,6 @@ def publish_to_instagram(deal: dict, image_url: str | None) -> bool:
             return False
         container_id = data1["id"]
 
-        # 2. Publier le container
         r2 = requests.post(
             f"{IG_GRAPH_URL}/{IG_USER_ID}/media_publish",
             data={
@@ -442,7 +443,7 @@ def publish_to_instagram(deal: dict, image_url: str | None) -> bool:
         return False
 
 
-# ---------- SERVEUR HTTP (Render + mini-site /deals) ----------
+# ---------- SERVEUR HTTP ----------
 class HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/deals" or self.path == "/deals/":
@@ -730,6 +731,7 @@ def build_keyboard(deal: dict) -> InlineKeyboardMarkup:
 
 
 def parse_feed(url: str) -> list[dict]:
+    """Scanne UN flux RSS et retourne les deals qui matchent la niche."""
     feed = feedparser.parse(url)
     deals = []
     for entry in feed.entries:
@@ -770,6 +772,23 @@ def parse_feed(url: str) -> list[dict]:
         if matches_niche(deal):
             deals.append(deal)
     return deals
+
+
+def parse_all_feeds() -> list[dict]:
+    """Scanne TOUS les flux RSS et retourne les deals uniques."""
+    all_deals = []
+    seen_ids = set()
+    for url in RSS_URLS:
+        try:
+            print(f"🔎 Scan de {url}", flush=True)
+            deals = parse_feed(url)
+            for d in deals:
+                if d["id"] not in seen_ids:
+                    seen_ids.add(d["id"])
+                    all_deals.append(d)
+        except Exception as e:
+            print(f"⚠️ Erreur flux {url} : {e}", flush=True)
+    return all_deals
 
 
 # ---------- ENVOI DEALS ----------
@@ -835,7 +854,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"✅ <b>FlashDeal</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
-        f"📸 Instagram : {ig_status}\n\n"
+        f"📸 Instagram : {ig_status}\n"
+        f"📡 Sources : {len(RSS_URLS)} flux\n\n"
         f"/scan — scanner maintenant\n"
         f"/test — deal factice\n"
         f"/test_insta — test publication Instagram\n"
@@ -873,13 +893,13 @@ async def scan_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != OWNER_ID:
         await update.message.reply_text("⛔ Réservé au propriétaire.")
         return
-    await update.message.reply_text("🔎 Scan en cours...")
-    deals = parse_feed(RSS_URL)
+    await update.message.reply_text("🔎 Scan des flux en cours...")
+    deals = parse_all_feeds()
     if not deals:
         await update.message.reply_text("Aucun nouveau deal dans la niche.")
         return
     sent = 0
-    for deal in deals[:10]:
+    for deal in deals[:15]:
         await send_deal_to_moderation(context, deal)
         sent += 1
     await update.message.reply_text(f"✅ {sent} deal(s) traité(s).")
@@ -909,14 +929,12 @@ async def test_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def test_insta_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Teste la publication Instagram."""
     if update.effective_user.id != OWNER_ID:
         return
     if not IG_USER_ID or not IG_ACCESS_TOKEN:
         await update.message.reply_text("❌ IG_USER_ID ou IG_ACCESS_TOKEN manquant.")
         return
     await update.message.reply_text("📸 Test Instagram en cours...")
-    # Image de test (produit public)
     test_image = "https://images.unsplash.com/photo-1505740420928-5e560c06d30e?w=800"
     fake_deal = {
         "id": f"igtest-{datetime.now().timestamp()}",
@@ -958,7 +976,6 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         caption = build_caption(deal)
         image = get_amazon_og_image(deal["amazon_url"])
         try:
-            # 1. Publier sur Telegram
             if image:
                 await context.bot.send_photo(
                     chat_id=CHANNEL_ID,
@@ -975,19 +992,16 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     reply_markup=build_keyboard(deal),
                 )
 
-            # 2. Publier sur Instagram
             ig_ok = False
             if IG_USER_ID and IG_ACCESS_TOKEN and image:
                 ig_ok = publish_to_instagram(deal, image)
 
-            # 3. Sauvegarder pour le mini-site
             db_save_published(deal, image)
 
             db_inc_stat(is_urg)
             db_remove_pending(uid)
             PENDING.pop(uid, None)
 
-            # Message de félicitations
             if not is_urg:
                 s, _ = db_get_today_stats()
                 if s >= QUOTA_MAX_STANDARD:
@@ -997,13 +1011,11 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                         parse_mode=ParseMode.HTML,
                     )
 
-            # Supprime le message de modération
             try:
                 await query.message.delete()
             except Exception:
                 pass
 
-            # Message de confirmation
             msg = "✅ Publié sur Telegram"
             if IG_USER_ID and IG_ACCESS_TOKEN:
                 msg += " + Instagram ✅" if ig_ok else " (Instagram ❌)"
@@ -1029,9 +1041,9 @@ async def auto_scan_job(context: ContextTypes.DEFAULT_TYPE):
     try:
         if datetime.now().hour == 8:
             await flush_night_deals(context)
-        deals = parse_feed(RSS_URL)
-        print(f"→ {len(deals)} deal(s) niche trouvé(s)", flush=True)
-        for deal in deals[:5]:
+        deals = parse_all_feeds()
+        print(f"→ {len(deals)} deal(s) niche trouvé(s) sur {len(RSS_URLS)} flux", flush=True)
+        for deal in deals[:10]:
             await send_deal_to_moderation(context, deal)
     except Exception as e:
         print(f"❌ auto-scan : {e}", flush=True)
@@ -1108,7 +1120,7 @@ async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
             text=f"⚠️ <b>Rappel</b>\n\nSeulement {s} deal(s) publié(s) aujourd'hui. Objectif : {QUOTA_MIN_STANDARD}. Il manque {remaining} deal(s).",
             parse_mode=ParseMode.HTML,
         )
-        deals = parse_feed(RSS_URL)
+        deals = parse_all_feeds()
         for deal in deals[:3]:
             await send_deal_to_moderation(context, deal)
 
@@ -1121,7 +1133,8 @@ def main():
     db_init()
 
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
-    print(f"📸 Instagram : {ig_ok} (user_id={'oui' if IG_USER_ID else 'non'})", flush=True)
+    print(f"📸 Instagram : {ig_ok}", flush=True)
+    print(f"📡 {len(RSS_URLS)} flux RSS configurés", flush=True)
 
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
