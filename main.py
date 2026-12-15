@@ -2,6 +2,7 @@ import os
 import re
 import json
 import html
+import warnings
 import asyncio
 import threading
 from datetime import datetime, timedelta, date
@@ -24,6 +25,8 @@ from telegram.ext import (
     ContextTypes,
 )
 
+warnings.filterwarnings("ignore", category=UserWarning, module="bs4")
+
 # ---------- CONFIG ----------
 TOKEN         = os.getenv("BOT_TOKEN")
 OWNER_ID      = int(os.getenv("OWNER_ID", "0"))
@@ -43,23 +46,32 @@ FB_GRAPH_URL  = "https://graph.facebook.com/v21.0"
 LOGO_URL = "https://raw.githubusercontent.com/blackcroco/flashdeal-bot/main/IMG_20261214_113559_632.jpg"
 
 # ---------- SOURCES RSS ----------
+# Seuls les flux qui existent vraiment (vérifiés 15/12/2026)
 RSS_URLS = [
     os.getenv("RSS_URL", "https://www.dealabs.com/rss/nouveaux"),
-    "https://www.dealabs.com/rss/maison",
-    "https://www.dealabs.com/rss/cuisine",
-    "https://www.dealabs.com/rss/beaute",
-    "https://www.dealabs.com/rss/electromenager",
-    "https://www.dealabs.com/rss/bricolage",
-    "https://www.dealabs.com/rss/jardin",
+    "https://www.dealabs.com/rss/tendance",
 ]
 
 # ---------- NICHE & QUOTA ----------
 NICHE_KEYWORDS = [
-    "maison", "cuisine", "beauté", "beaute", "électroménager", "electromenager",
-    "déco", "deco", "jardin", "bricolage", "literie", "meuble", "canapé",
-    "aspirateur", "robot cuiseur", "cafetière", "parfum", "crème", "soin",
-    "cosmétique", "ustensile", "vaisselle", "linge", "rideau", "tapis",
-    "lampe", "outil", "jardinage", "barbecue", "piscine", "chauffage",
+    # Maison / déco
+    "maison", "déco", "deco", "décoration", "decoration", "intérieur", "interieur",
+    "meuble", "canapé", "canape", "fauteuil", "chaise", "table", "commode",
+    "armoire", "étagère", "etagere", "literie", "matelas", "oreiller", "couette",
+    "rideau", "tapis", "lampe", "luminaire", "miroir", "cadre",
+    # Cuisine / électro
+    "cuisine", "ustensile", "vaisselle", "casserole", "poêle", "poele",
+    "cafetière", "cafetiere", "robot cuiseur", "robot pâtissier", "mixeur",
+    "blender", "four", "micro-onde", "frigo", "réfrigérateur", "refrigerateur",
+    "lave-vaisselle", "lave-linge", "aspirateur", "électroménager", "electromenager",
+    "bouilloire", "grille-pain", "friteuse", "airfryer",
+    # Beauté / soin
+    "beauté", "beaute", "parfum", "crème", "creme", "soin", "cosmétique", "cosmetique",
+    "shampoing", "cheveux", "maquillage", "skincare", "sérum", "serum",
+    # Jardin / bricolage
+    "jardin", "jardinage", "bricolage", "outil", "outillage", "barbecue",
+    "piscine", "tondeuse", "arrosage", "potager", "chauffage", "radiateur",
+    "perceuse", "visseuse", "scie", "ponceuse", "échelle", "echelle",
 ]
 URGENT_KEYWORDS = [
     "flash", "erreur de prix", "erreur prix", "stock limité", "stock limite",
@@ -262,7 +274,8 @@ def db_save_published(deal: dict, image_url: str | None):
         conn.commit()
     except Exception as e:
         print(f"⚠️ db_save_published : {e}", flush=True)
-    finally: conn.close()
+    finally:
+        conn.close()
 
 
 def db_get_published(limit: int = 50) -> list[dict]:
@@ -616,7 +629,6 @@ def add_affiliate_tag(url: str) -> str:
 
 
 def extract_asin(url: str) -> str:
-    """Extrait l'ASIN d'une URL Amazon (dp/XXXX, gp/product/XXXX, etc.)"""
     if not url:
         return ""
     patterns = [
@@ -632,41 +644,47 @@ def extract_asin(url: str) -> str:
 
 
 def build_clean_amazon_url(asin: str, domain: str = "fr") -> str:
-    """Construit une URL Amazon propre avec le tag d'affiliation."""
     if not asin:
         return ""
     return f"https://www.amazon.{domain}/dp/{asin}?tag={AFFILIATE_TAG}"
 
 
+def get_merchant_from_entry(entry) -> str:
+    """Lit pepper:merchant name depuis l'entrée RSS. Retourne le nom en minuscules."""
+    # feedparser expose pepper_merchant comme dict (ou liste de dicts selon la version)
+    try:
+        merchants = entry.get("pepper_merchant")
+        if isinstance(merchants, list) and merchants:
+            return (merchants[0].get("name", "") or "").lower()
+        if isinstance(merchants, dict):
+            return (merchants.get("name", "") or "").lower()
+    except Exception:
+        pass
+    # Fallback : certains flux mettent "Amazon" dans le titre du marchand via tags
+    try:
+        for tag in entry.get("tags", []):
+            term = (tag.get("term", "") or "").lower()
+            if "amazon" in term:
+                return "amazon"
+    except Exception:
+        pass
+    return ""
+
+
 def extract_amazon_from_text(text: str) -> str | None:
-    """
-    Cherche un lien Amazon dans un texte (HTML ou brut).
-    Gère les entités HTML (&amp;), les URLs encodées, les liens courts.
-    Retourne l'URL Amazon propre ou None.
-    """
     if not text:
         return None
-
-    # 1. Décoder les entités HTML (&amp; → &, &quot; → ", etc.)
     decoded = html.unescape(text)
-
-    # 2. Chercher dans le HTML décodé
     amazon_regex = re.compile(
         r'https?://(?:www\.)?(?:amazon\.[a-z]{2,3}(?:\.[a-z]{2})?|amzn\.to|amzn\.eu|a\.co)/[^\s"\'<>]+',
         re.IGNORECASE
     )
-
-    # 3. Chercher directement dans le texte décodé
     matches = amazon_regex.findall(decoded)
     if matches:
         for url in matches:
-            # Nettoyer l'URL (retirer les paramètres de tracking)
             clean = url.split("?")[0].split("#")[0]
-            # Vérifier qu'on a bien un ASIN
             if extract_asin(clean):
                 return clean
-
-    # 4. Chercher dans les <a href> si c'est du HTML
     try:
         soup = BeautifulSoup(decoded, "html.parser")
         for a in soup.find_all("a", href=True):
@@ -677,30 +695,20 @@ def extract_amazon_from_text(text: str) -> str | None:
                     return clean
     except Exception:
         pass
-
-    # 5. Chercher des ASIN directement dans le texte (parfois Dealabs met juste "ASIN: B08XYZ")
     asin_matches = re.findall(r'\b([A-Z0-9]{10})\b', decoded)
     for candidate in asin_matches:
-        # Un ASIN Amazon valide commence par B0 ou est alphanumérique
         if candidate.startswith("B") and len(candidate) == 10:
             return f"https://www.amazon.fr/dp/{candidate}"
-
     return None
 
 
 def extract_amazon_link(entry, scrape_fallback: bool = True, stats: dict | None = None) -> str | None:
-    """
-    Cherche un lien Amazon dans une entrée RSS Dealabs.
-    Ordre : link direct → summary/content/guid → scrape page Dealabs
-    """
-    # 1. Lien direct (rare sur Dealabs, mais possible)
     link = entry.get("link", "") or ""
     if "amazon." in link.lower() or "amzn." in link.lower():
         clean = link.split("?")[0].split("#")[0]
         if extract_asin(clean):
             return clean
 
-    # 2. Summary / content / description / guid
     candidates = []
     if hasattr(entry, "content") and entry.content:
         for c in entry.content:
@@ -716,13 +724,11 @@ def extract_amazon_link(entry, scrape_fallback: bool = True, stats: dict | None 
         if amazon_url:
             return amazon_url
 
-    # 3. Fallback : scrape la page Dealabs
     if scrape_fallback and entry.get("link"):
         try:
             r = requests.get(entry["link"], timeout=12,
                              headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"})
             if r.status_code == 200:
-                # Détection Cloudflare
                 if "cloudflare" in r.text.lower()[:2000] and "challenge" in r.text.lower()[:2000]:
                     print(f"⚠️ Cloudflare bloqué sur {entry.get('link','')[:50]}", flush=True)
                     return None
@@ -773,8 +779,24 @@ def get_amazon_og_image(amazon_url: str) -> str | None:
     return None
 
 
+def get_entry_image(entry) -> str | None:
+    """Extrait l'image depuis le summary RSS (les flux Dealabs contiennent <img>)."""
+    for content in [(entry.get("summary", "") or ""), (entry.get("description", "") or "")]:
+        if not content:
+            continue
+        decoded = html.unescape(content)
+        m = re.search(r'<img[^>]+src="([^"]+)"', decoded)
+        if m:
+            return m.group(1)
+    return None
+
+
 def matches_niche(deal: dict) -> bool:
-    text = (deal.get("title", "") + " " + deal.get("source_link", "")).lower()
+    text = (
+        (deal.get("title", "") or "") + " " +
+        (deal.get("source_link", "") or "") + " " +
+        (deal.get("summary_text", "") or "")
+    ).lower()
     return any(kw in text for kw in NICHE_KEYWORDS)
 
 
@@ -828,16 +850,24 @@ def parse_feed(url: str, stats: dict | None = None) -> list[dict]:
     for entry in feed.entries:
         if stats is not None:
             stats["total"] += 1
+
+        # 1. Filtre marchand (fiable, avant tout)
+        merchant = get_merchant_from_entry(entry)
+        if merchant and "amazon" not in merchant:
+            if stats is not None:
+                stats["no_amazon"] += 1
+            continue
+
+        # 2. Extraction du lien Amazon (summary/content puis scrape fallback)
         amazon_url = extract_amazon_link(entry, scrape_fallback=True, stats=stats)
         if not amazon_url:
             if stats is not None:
                 stats["no_amazon"] += 1
             continue
+
         asin = extract_asin(amazon_url)
-        # Déterminer le domaine Amazon (par défaut fr)
         domain_match = re.search(r"amazon\.([a-z.]+)", amazon_url)
         domain = domain_match.group(1) if domain_match else "fr"
-        # Reconstruire l'URL propre avec le tag
         clean_url = build_clean_amazon_url(asin, domain) if asin else add_affiliate_tag(amazon_url)
 
         deal_id = entry.get("id") or entry.get("link", "")
@@ -845,9 +875,23 @@ def parse_feed(url: str, stats: dict | None = None) -> list[dict]:
             if stats is not None:
                 stats["already_seen"] += 1
             continue
-        old_p, new_p = extract_prices_from_text(f"{entry.get('title','')} {entry.get('summary','')}")
-        if not new_p:
-            old_p, new_p = scrape_dealabs_prices(entry.get("link", ""))
+
+        # Prix depuis le summary
+        summary = entry.get("summary", "") or ""
+        summary_text = re.sub(r"<[^>]+>", " ", html.unescape(summary))
+        old_p, new_p = extract_prices_from_text(f"{entry.get('title','')} {summary_text}")
+
+        # Prix depuis pepper:price si dispo
+        try:
+            merchants = entry.get("pepper_merchant")
+            m0 = merchants[0] if isinstance(merchants, list) and merchants else (merchants if isinstance(merchants, dict) else None)
+            if m0 and m0.get("price"):
+                p = m0["price"].replace("€", "").replace(",", ".").strip()
+                if p:
+                    new_p = p.replace(".", ",")
+        except Exception:
+            pass
+
         discount = None
         if old_p and new_p:
             try:
@@ -855,13 +899,16 @@ def parse_feed(url: str, stats: dict | None = None) -> list[dict]:
                 n = float(new_p.replace(",", "."))
                 if o > n: discount = round((1 - n / o) * 100)
             except ValueError: pass
+
         deal = {
             "id": deal_id, "title": entry.get("title", "Deal Amazon"),
             "old_price": old_p, "price": new_p, "discount": discount,
             "affiliate_url": clean_url,
             "amazon_url": amazon_url, "asin": asin,
             "source_link": entry.get("link", ""),
+            "summary_text": summary_text[:300],
         }
+
         if matches_niche(deal):
             deals.append(deal)
         else:
@@ -926,7 +973,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ig_status = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v0.9.0</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v0.9.1</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"📸 Instagram : {ig_status}\n"
@@ -988,7 +1035,6 @@ async def scan_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def test_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != OWNER_ID: return
-
     fake = {
         "id": f"test-{datetime.now().timestamp()}",
         "title": "Robot cuiseur Moulinex — Test Complet",
@@ -1007,12 +1053,9 @@ async def test_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     tg_ok = False
     try:
         await context.bot.send_photo(
-            chat_id=CHANNEL_ID,
-            photo=test_image,
-            caption=build_caption(fake),
-            parse_mode=ParseMode.HTML,
-            reply_markup=build_keyboard(fake),
-        )
+            chat_id=CHANNEL_ID, photo=test_image,
+            caption=build_caption(fake), parse_mode=ParseMode.HTML,
+            reply_markup=build_keyboard(fake),)
         tg_ok = True
     except Exception as e:
         print(f"⚠️ Test TG : {e}", flush=True)
@@ -1020,7 +1063,6 @@ async def test_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     fb_ok = False
     if FB_PAGE_ID and FB_PAGE_TOKEN:
         fb_ok = publish_to_facebook(fake, test_image)
-
     ig_ok = False
     if IG_USER_ID and IG_ACCESS_TOKEN:
         ig_ok = publish_to_instagram(fake, test_image)
@@ -1153,7 +1195,7 @@ async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
 # ---------- MAIN ----------
 def main():
     threading.Thread(target=run_health_server, daemon=True).start()
-    print("🤖 FlashDeal v0.9.0 en écoute...", flush=True)
+    print("🤖 FlashDeal v0.9.1 en écoute...", flush=True)
     db_init()
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_ok = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
