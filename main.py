@@ -222,9 +222,13 @@ def db_get_expired_pending() -> list[dict]:
     if not conn: return []
     try:
         with conn.cursor() as cur:
-            cur.execute("SELECT uid, message_id FROM pending_deals WHERE created_at < NOW() - INTERVAL '%s hours'", (VALIDITY_HOURS,))
+            # Correction : calcul de la date en Python (plus fiable que INTERVAL %s)
+            cutoff = datetime.now() - timedelta(hours=VALIDITY_HOURS)
+            cur.execute("SELECT uid, message_id FROM pending_deals WHERE created_at < %s", (cutoff,))
             return [{"uid": r[0], "message_id": r[1]} for r in cur.fetchall()]
-    except Exception: return []
+    except Exception as e:
+        print(f"⚠️ db_get_expired : {e}", flush=True)
+        return []
     finally: conn.close()
 
 
@@ -295,18 +299,23 @@ def build_cart_url(asin: str, amazon_url: str = "") -> str:
 
 
 def build_keepa_url(asin: str, amazon_url: str = "") -> str:
-    """Lien Keepa pour l'historique de prix. 1=FR, 2=UK, 3=DE, 4=FR? Mapping Keepa."""
+    """Lien Keepa pour l'historique de prix (mapping propre par domaine)."""
     if not asin:
         return ""
-    # Mapping domaines -> code Keepa
     domain = "fr"
     m = re.search(r"amazon\.([a-z.]+)", amazon_url or "")
     if m:
-        tld = m.group(1).split(".")[0]
-        mapping = {"fr": "1", "co.uk": "2", "de": "3", "it": "4", "es": "5",
-                   "com": "1", "ca": "6", "com.be": "1"}
-        domain = mapping.get(m.group(1), "1")
-    return f"https://keepa.com/#!product/{domain}-{asin}"
+        domain = m.group(1)
+    mapping = {
+        "fr": "1", "com": "1", "be": "1",
+        "co.uk": "2", "uk": "2",
+        "de": "3",
+        "it": "4",
+        "es": "5",
+        "ca": "6",
+    }
+    keepa_code = mapping.get(domain, "1")
+    return f"https://keepa.com/#!product/{keepa_code}-{asin}"
 
 
 # ---------- INSTAGRAM ----------
@@ -719,16 +728,26 @@ def build_keyboard(deal: dict) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(buttons)
 
 
-def parse_feed(url: str) -> list[dict]:
+def parse_feed(url: str, stats: dict | None = None) -> list[dict]:
+    """Parse un flux RSS. Si `stats` est fourni, cumule les compteurs de diagnostic."""
     feed = feedparser.parse(url)
     deals = []
     for entry in feed.entries:
+        if stats is not None:
+            stats["total"] += 1
         amazon_url = extract_amazon_link(entry)
-        if not amazon_url: continue
+        if not amazon_url:
+            if stats is not None:
+                stats["no_amazon"] += 1
+            continue
         deal_id = entry.get("id") or entry.get("link", "")
-        if db_is_seen(deal_id): continue
+        if db_is_seen(deal_id):
+            if stats is not None:
+                stats["already_seen"] += 1
+            continue
         old_p, new_p = extract_prices_from_text(f"{entry.get('title','')} {entry.get('summary','')}")
-        if not new_p: old_p, new_p = scrape_dealabs_prices(entry.get("link", ""))
+        if not new_p:
+            old_p, new_p = scrape_dealabs_prices(entry.get("link", ""))
         discount = None
         if old_p and new_p:
             try:
@@ -743,17 +762,21 @@ def parse_feed(url: str) -> list[dict]:
             "amazon_url": amazon_url, "asin": extract_asin(amazon_url),
             "source_link": entry.get("link", ""),
         }
-        if matches_niche(deal): deals.append(deal)
+        if matches_niche(deal):
+            deals.append(deal)
+        else:
+            if stats is not None:
+                stats["not_niche"] += 1
     return deals
 
 
-def parse_all_feeds() -> list[dict]:
+def parse_all_feeds(stats: dict | None = None) -> list[dict]:
     all_deals = []
     seen_ids = set()
     for url in RSS_URLS:
         try:
             print(f"🔎 Scan de {url}", flush=True)
-            deals = parse_feed(url)
+            deals = parse_feed(url, stats)
             for d in deals:
                 if d["id"] not in seen_ids:
                     seen_ids.add(d["id"])
@@ -809,17 +832,18 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"📸 Instagram : {ig_status}\n"
         f"📘 Facebook : {fb_status}\n"
         f"📡 Sources : {len(RSS_URLS)} flux\n\n"
-        f"/scan — scanner maintenant\n/test — deal factice\n"
-        f"/test_insta — test Instagram\n/test_fb — test Facebook\n"
-        f"/cancel — vider la file\n/help — aide",
+        f"/scan — scanner maintenant\n"
+        f"/test — test complet (Telegram + FB + Insta)\n"
+        f"/cancel — vider la file\n"
+        f"/help — aide",
         parse_mode=ParseMode.HTML)
 
 
 async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         "📖 <b>Commandes</b>\n\n"
-        "/scan — scanne tous les flux RSS\n/test — deal factice sur le canal\n"
-        "/test_insta — teste Instagram\n/test_fb — teste Facebook\n"
+        "/scan — scanne tous les flux RSS (+ diagnostic)\n"
+        "/test — test complet sur Telegram + Facebook + Instagram\n"
         "/cancel — vide la file d'attente\n\n"
         "🤖 <b>Auto</b> :\n• Urgents → immédiat (nuit : 8h)\n"
         "• Standards → créneaux 8-10h, 12-14h, 18-20h\n"
@@ -838,49 +862,81 @@ async def scan_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != OWNER_ID:
         await update.message.reply_text("⛔ Réservé au propriétaire."); return
     await update.message.reply_text("🔎 Scan des flux en cours...")
-    deals = parse_all_feeds()
+    stats = {"total": 0, "no_amazon": 0, "already_seen": 0, "not_niche": 0}
+    deals = parse_all_feeds(stats)
+    diagnostic = (
+        f"📊 <b>Diagnostic scan</b>\n\n"
+        f"📥 Entrées RSS lues : {stats['total']}\n"
+        f"🔗 Sans lien Amazon : {stats['no_amazon']}\n"
+        f"👁️ Déjà vus : {stats['already_seen']}\n"
+        f"🚫 Hors niche : {stats['not_niche']}\n"
+        f"✅ Nouveaux deals niche : {len(deals)}"
+    )
     if not deals:
-        await update.message.reply_text("Aucun nouveau deal dans la niche."); return
+        await update.message.reply_text(
+            f"Aucun nouveau deal dans la niche.\n\n{diagnostic}",
+            parse_mode=ParseMode.HTML)
+        return
     sent = 0
     for deal in deals[:15]:
-        await send_deal_to_moderation(context, deal); sent += 1
-    await update.message.reply_text(f"✅ {sent} deal(s) traité(s).")
+        await send_deal_to_moderation(context, deal)
+        sent += 1
+    await update.message.reply_text(
+        f"✅ {sent} deal(s) envoyé(s) en modération.\n\n{diagnostic}",
+        parse_mode=ParseMode.HTML)
 
 
 async def test_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Test complet : Telegram + Facebook + Instagram en 1 commande."""
     if update.effective_user.id != OWNER_ID: return
-    fake = {"id": f"test-{datetime.now().timestamp()}", "title": "Robot cuiseur Moulinex — Test",
-            "old_price": "199,99", "price": "89,99", "discount": 55,
-            "affiliate_url": f"https://www.amazon.fr/dp/B000TEST00?tag={AFFILIATE_TAG}",
-            "amazon_url": "https://www.amazon.fr/dp/B000TEST00",
-            "asin": "B000TEST00", "source_link": "#"}
-    await context.bot.send_message(chat_id=CHANNEL_ID, text=build_caption(fake),
-                                   parse_mode=ParseMode.HTML, reply_markup=build_keyboard(fake))
-    await update.message.reply_text("✅ Deal de test publié sur Telegram.")
 
-
-async def test_insta_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if update.effective_user.id != OWNER_ID: return
-    if not IG_USER_ID or not IG_ACCESS_TOKEN:
-        await update.message.reply_text("❌ IG_USER_ID ou IG_ACCESS_TOKEN manquant."); return
-    await update.message.reply_text("📸 Test Instagram en cours...")
+    fake = {
+        "id": f"test-{datetime.now().timestamp()}",
+        "title": "Robot cuiseur Moulinex — Test Complet",
+        "old_price": "199,99",
+        "price": "89,99",
+        "discount": 55,
+        "affiliate_url": f"https://www.amazon.fr/dp/B000TEST00?tag={AFFILIATE_TAG}",
+        "amazon_url": "https://www.amazon.fr/dp/B000TEST00",
+        "asin": "B000TEST00",
+        "source_link": "#",
+    }
     test_image = "https://images.unsplash.com/photo-1505740420928-5e560c06d30e?w=800"
-    fake_deal = {"id": f"igtest-{datetime.now().timestamp()}", "title": "Test FlashDeal — Casque Bluetooth",
-                 "price": "49,99", "old_price": "99,99", "discount": 50, "affiliate_url": "https://www.amazon.fr"}
-    ok = publish_to_instagram(fake_deal, test_image)
-    await update.message.reply_text("✅ Publié sur Instagram ! Vérifie ton compte." if ok else "❌ Échec publication Instagram (voir logs Render).")
 
+    await update.message.reply_text("🧪 Test complet lancé (Telegram + FB + Insta)...")
 
-async def test_fb_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if update.effective_user.id != OWNER_ID: return
-    if not FB_PAGE_ID or not FB_PAGE_TOKEN:
-        await update.message.reply_text("❌ FB_PAGE_ID ou FB_PAGE_TOKEN manquant."); return
-    await update.message.reply_text("📘 Test Facebook en cours...")
-    test_image = "https://images.unsplash.com/photo-1505740420928-5e560c06d30e?w=800"
-    fake_deal = {"id": f"fbtest-{datetime.now().timestamp()}", "title": "Test FlashDeal — Casque Bluetooth",
-                 "price": "49,99", "old_price": "99,99", "discount": 50, "affiliate_url": "https://www.amazon.fr"}
-    ok = publish_to_facebook(fake_deal, test_image)
-    await update.message.reply_text("✅ Publié sur Facebook ! Vérifie ta Page." if ok else "❌ Échec publication Facebook (voir logs Render).")
+    # 1. Telegram
+    tg_ok = False
+    try:
+        await context.bot.send_photo(
+            chat_id=CHANNEL_ID,
+            photo=test_image,
+            caption=build_caption(fake),
+            parse_mode=ParseMode.HTML,
+            reply_markup=build_keyboard(fake),
+        )
+        tg_ok = True
+    except Exception as e:
+        print(f"⚠️ Test TG : {e}", flush=True)
+
+    # 2. Facebook
+    fb_ok = False
+    if FB_PAGE_ID and FB_PAGE_TOKEN:
+        fb_ok = publish_to_facebook(fake, test_image)
+
+    # 3. Instagram
+    ig_ok = False
+    if IG_USER_ID and IG_ACCESS_TOKEN:
+        ig_ok = publish_to_instagram(fake, test_image)
+
+    # Rapport
+    report = (
+        f"📊 <b>Résultat du test complet</b>\n\n"
+        f"📢 Telegram : {'✅' if tg_ok else '❌'}\n"
+        f"📘 Facebook : {'✅' if fb_ok else '❌'}\n"
+        f"📸 Instagram : {'✅' if ig_ok else '❌'}"
+    )
+    await update.message.reply_text(report, parse_mode=ParseMode.HTML)
 
 
 # ---------- CALLBACKS ----------
@@ -1016,8 +1072,6 @@ def main():
     app.add_handler(CommandHandler("help", help_cmd))
     app.add_handler(CommandHandler("scan", scan_cmd))
     app.add_handler(CommandHandler("test", test_cmd))
-    app.add_handler(CommandHandler("test_insta", test_insta_cmd))
-    app.add_handler(CommandHandler("test_fb", test_fb_cmd))
     app.add_handler(CommandHandler("cancel", cancel_cmd))
     app.add_handler(CallbackQueryHandler(on_callback))
     if app.job_queue:
