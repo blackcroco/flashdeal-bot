@@ -43,6 +43,11 @@ FB_PAGE_ID    = os.getenv("FB_PAGE_ID", "")
 FB_PAGE_TOKEN = os.getenv("FB_PAGE_TOKEN", "")
 FB_GRAPH_URL  = "https://graph.facebook.com/v21.0"
 
+# ---------- URLS RÉSEAUX SOCIAUX ----------
+TELEGRAM_URL  = "https://t.me/FlashDealFr"
+FACEBOOK_URL  = "https://www.facebook.com/share/1CYYxkb98K/"
+INSTAGRAM_URL = "https://www.instagram.com/flashdeal.officiel"
+
 LOGO_URL = "https://raw.githubusercontent.com/blackcroco/flashdeal-bot/main/IMG_20261214_113559_632.jpg"
 
 # ---------- SOURCES RSS ----------
@@ -270,7 +275,8 @@ def db_save_published(deal: dict, image_url: str | None):
         conn.commit()
     except Exception as e:
         print(f"⚠️ db_save_published : {e}", flush=True)
-    finally: conn.close()
+    finally:
+        conn.close()
 
 
 def db_get_published(limit: int = 50) -> list[dict]:
@@ -395,7 +401,6 @@ def publish_to_facebook(deal: dict, image_url: str | None) -> bool:
         return False
     caption = build_social_caption(deal)
     try:
-        # 1. Essayer avec photo
         if image_url:
             r = requests.post(
                 f"{FB_GRAPH_URL}/{FB_PAGE_ID}/photos",
@@ -406,7 +411,6 @@ def publish_to_facebook(deal: dict, image_url: str | None) -> bool:
                 print(f"✅ Publié sur Facebook (photo) : {data['id']}", flush=True)
                 return True
             print(f"⚠️ Facebook /photos échoué : {data} — fallback /feed", flush=True)
-        # 2. Fallback texte seul
         r = requests.post(
             f"{FB_GRAPH_URL}/{FB_PAGE_ID}/feed",
             data={"message": caption, "access_token": FB_PAGE_TOKEN},
@@ -593,6 +597,32 @@ class HealthHandler(BaseHTTPRequestHandler):
     .empty {{ text-align: center; padding: 40px 20px; background: white; border-radius: 12px; }}
     footer {{ text-align: center; padding: 30px 15px; color: #888; font-size: 0.85em; }}
     footer a {{ color: #ff6b35; text-decoration: none; }}
+    footer .social-links {{
+        display: flex;
+        justify-content: center;
+        gap: 12px;
+        flex-wrap: wrap;
+        margin: 15px 0;
+    }}
+    footer .social-links a {{
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 8px 14px;
+        background: white;
+        border-radius: 8px;
+        text-decoration: none;
+        font-weight: bold;
+        box-shadow: 0 1px 4px rgba(0,0,0,0.08);
+        transition: background 0.2s;
+    }}
+    footer .social-links a:hover {{ background: #ffe8d6; }}
+    footer .disclaimer {{
+        font-size: 0.75em;
+        color: #aaa;
+        margin-top: 15px;
+        line-height: 1.4;
+    }}
 </style>
 </head>
 <body>
@@ -605,12 +635,20 @@ class HealthHandler(BaseHTTPRequestHandler):
         {deals_html}
     </div>
     <footer>
-        <p>Rejoins notre canal <a href="https://t.me/FlashDealFr">Telegram</a></p>
+        <div class="social-links">
+            <a href="{TELEGRAM_URL}" target="_blank" rel="noopener">📢 Telegram</a>
+            <a href="{FACEBOOK_URL}" target="_blank" rel="noopener">📘 Facebook</a>
+            <a href="{INSTAGRAM_URL}" target="_blank" rel="noopener">📸 Instagram</a>
+        </div>
+        <p class="disclaimer">
+            En tant que Partenaire Amazon, nous percevons une commission sur les achats éligibles.
+        </p>
     </footer>
 </body>
 </html>"""
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
         self.end_headers()
         self.wfile.write(page.encode("utf-8"))
 
@@ -740,12 +778,9 @@ def extract_amazon_link(entry, scrape_fallback: bool = True, stats: dict | None 
 
 
 def extract_prices_from_text(text: str) -> tuple[str | None, str | None]:
-    """Extrait ancien prix et nouveau prix. Gère <del>, <s>, <strike>, et prix sans décimales."""
     if not text:
         return None, None
     decoded = html.unescape(text)
-
-    # 1. Chercher dans les balises <del>, <s>, <strike> (ancien prix explicite)
     old_price = None
     try:
         soup = BeautifulSoup(decoded, "html.parser")
@@ -756,18 +791,13 @@ def extract_prices_from_text(text: str) -> tuple[str | None, str | None]:
                 break
     except Exception:
         pass
-
-    # 2. Prix génériques dans le texte
     prices = re.findall(r"(\d+(?:[.,]\d{2})?)\s*€", decoded)
     prices = [p.replace(".", ",") for p in prices]
-
     if old_price and prices:
-        # Trouver un prix différent de old_price
         for p in prices:
             if p != old_price:
                 return old_price, p
         return old_price, old_price
-
     if len(prices) >= 2:
         return prices[0], prices[1]
     if len(prices) == 1:
@@ -993,7 +1023,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ig_status = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v0.9.3</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v0.9.4</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"📸 Instagram : {ig_status}\n"
@@ -1215,7 +1245,7 @@ async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
 # ---------- MAIN ----------
 def main():
     threading.Thread(target=run_health_server, daemon=True).start()
-    print("🤖 FlashDeal v0.9.3 en écoute...", flush=True)
+    print("🤖 FlashDeal v0.9.4 en écoute...", flush=True)
     db_init()
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_ok = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
