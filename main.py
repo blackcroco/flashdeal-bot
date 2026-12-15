@@ -262,7 +262,8 @@ def db_save_published(deal: dict, image_url: str | None):
         conn.commit()
     except Exception as e:
         print(f"⚠️ db_save_published : {e}", flush=True)
-    finally: conn.close()
+    finally:
+        conn.close()
 
 
 def db_get_published(limit: int = 50) -> list[dict]:
@@ -616,21 +617,17 @@ def add_affiliate_tag(url: str) -> str:
 
 
 def _clean_amazon_url(url: str) -> str:
-    """Garde le lien Amazon le plus propre possible (retire les params de tracking)."""
     if not url:
         return ""
-    # Extraire la partie amazon.fr/... ou amzn.to/...
     m = re.search(r"https?://(?:www\.)?(?:amazon\.[a-z.]+|amzn\.to|amzn\.eu|a\.co)/[^\s\"'<>]+", url, re.I)
     if not m:
         return ""
     clean = m.group(0)
-    # Retirer les paramètres de tracking inutiles (ref, ref_, ps, etc.)
     clean = re.split(r"[?&#]", clean)[0]
     return clean
 
 
 def _resolve_short_url(url: str) -> str:
-    """Suit les redirections (amzn.to -> amazon.fr/dp/XXXX)."""
     try:
         r = requests.head(url, allow_redirects=True, timeout=8,
                           headers={"User-Agent": "Mozilla/5.0"})
@@ -640,18 +637,10 @@ def _resolve_short_url(url: str) -> str:
 
 
 def extract_amazon_link(entry, scrape_fallback: bool = True, stats: dict | None = None) -> str | None:
-    """
-    Cherche un lien Amazon dans :
-      1. entry.link (direct)
-      2. entry.summary / entry.content / entry.guid
-      3. Si rien : scrape la page Dealabs (entry.link) pour trouver le lien sortant
-    """
-    # 1. Lien direct
     link = entry.get("link", "") or ""
     if "amazon." in link.lower() or "amzn." in link.lower():
         return _clean_amazon_url(link)
 
-    # 2. Contenu / summary / guid
     candidates = []
     if hasattr(entry, "content") and entry.content:
         for c in entry.content:
@@ -663,12 +652,10 @@ def extract_amazon_link(entry, scrape_fallback: bool = True, stats: dict | None 
     for content in candidates:
         if not content:
             continue
-        # Regex large : amazon.fr / amzn.to / amzn.eu / a.co
         m = re.search(r"https?://[^\s\"'<>]*(?:amazon\.[a-z.]+|amzn\.to|amzn\.eu|a\.co)[^\s\"'<>]*",
                       content, re.I)
         if m:
             return _clean_amazon_url(m.group(0))
-        # Fallback : parser les <a href>
         try:
             soup = BeautifulSoup(content, "html.parser")
             for a in soup.find_all("a", href=True):
@@ -678,21 +665,18 @@ def extract_amazon_link(entry, scrape_fallback: bool = True, stats: dict | None 
         except Exception:
             pass
 
-    # 3. Fallback : scrape la page Dealabs
     if scrape_fallback and entry.get("link"):
         try:
             r = requests.get(entry["link"], timeout=12,
                              headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
             if r.status_code == 200:
                 soup = BeautifulSoup(r.text, "lxml")
-                # Chercher tous les liens contenant amazon
                 for a in soup.find_all("a", href=True):
                     href = a["href"]
                     if re.search(r"(?:amazon\.[a-z.]+|amzn\.to|amzn\.eu|a\.co)", href, re.I):
                         clean = _clean_amazon_url(href)
                         if clean:
                             return _resolve_short_url(clean) if ("amzn." in clean or "a.co" in clean) else clean
-                # Fallback regex dans le HTML brut
                 m = re.search(r"https?://[^\s\"'<>]*(?:amazon\.[a-z.]+|amzn\.to|amzn\.eu|a\.co)[^\s\"'<>]*",
                               r.text, re.I)
                 if m:
@@ -794,7 +778,6 @@ def build_keyboard(deal: dict) -> InlineKeyboardMarkup:
 
 
 def parse_feed(url: str, stats: dict | None = None) -> list[dict]:
-    """Parse un flux RSS. `stats` cumule les compteurs de diagnostic."""
     feed = feedparser.parse(url)
     deals = []
     for entry in feed.entries:
@@ -952,7 +935,6 @@ async def scan_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def test_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Test complet : Telegram + Facebook + Instagram en 1 commande."""
     if update.effective_user.id != OWNER_ID: return
 
     fake = {
@@ -970,7 +952,6 @@ async def test_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     await update.message.reply_text("🧪 Test complet lancé (Telegram + FB + Insta)...")
 
-    # 1. Telegram
     tg_ok = False
     try:
         await context.bot.send_photo(
@@ -984,17 +965,14 @@ async def test_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     except Exception as e:
         print(f"⚠️ Test TG : {e}", flush=True)
 
-    # 2. Facebook
     fb_ok = False
     if FB_PAGE_ID and FB_PAGE_TOKEN:
         fb_ok = publish_to_facebook(fake, test_image)
 
-    # 3. Instagram
     ig_ok = False
     if IG_USER_ID and IG_ACCESS_TOKEN:
         ig_ok = publish_to_instagram(fake, test_image)
 
-    # Rapport
     report = (
         f"📊 <b>Résultat du test complet</b>\n\n"
         f"📢 Telegram : {'✅' if tg_ok else '❌'}\n"
@@ -1130,6 +1108,25 @@ def main():
     print(f"📸 Instagram : {ig_ok}", flush=True)
     print(f"📘 Facebook : {fb_ok}", flush=True)
     print(f"📡 {len(RSS_URLS)} flux RSS configurés", flush=True)
+
+    # === TEST TEMPORAIRE RSS (à retirer après diagnostic) ===
+    try:
+        import feedparser as _fp
+        _feed = _fp.parse("https://www.dealabs.com/rss/nouveaux")
+        print(f"🧪 TEST RSS - Entrées: {len(_feed.entries)}", flush=True)
+        for _i, _e in enumerate(_feed.entries[:10]):
+            _title = _e.get("title", "")[:60]
+            _link = _e.get("link", "")
+            _summary = _e.get("summary", "") or ""
+            _has_amazon_link = "amazon" in _link.lower()
+            _has_amazon_summary = "amazon" in _summary.lower()
+            print(f"🧪 [{_i+1}] {_title}", flush=True)
+            print(f"🧪     LINK: {_link[:100]}", flush=True)
+            print(f"🧪     amazon dans link: {_has_amazon_link} | amazon dans summary: {_has_amazon_summary}", flush=True)
+    except Exception as _e:
+        print(f"🧪 TEST RSS ERREUR: {_e}", flush=True)
+    # === FIN TEST ===
+
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
     app = ApplicationBuilder().token(TOKEN).build()
