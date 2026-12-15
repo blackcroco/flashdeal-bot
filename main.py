@@ -40,6 +40,9 @@ FB_PAGE_ID    = os.getenv("FB_PAGE_ID", "")
 FB_PAGE_TOKEN = os.getenv("FB_PAGE_TOKEN", "")
 FB_GRAPH_URL  = "https://graph.facebook.com/v21.0"
 
+# Logo (GitHub raw — URL publique)
+LOGO_URL = "https://raw.githubusercontent.com/blackcroco/flashdeal-bot/main/IMG_20261214_113559_632.jpg"
+
 # ---------- SOURCES RSS ----------
 RSS_URLS = [
     os.getenv("RSS_URL", "https://www.dealabs.com/rss/nouveaux"),
@@ -278,18 +281,32 @@ def db_get_published(limit: int = 50) -> list[dict]:
     finally: conn.close()
 
 
-# ---------- HELPERS PANIER ----------
+# ---------- HELPERS PANIER & KEEPA ----------
 def build_cart_url(asin: str, amazon_url: str = "") -> str:
     """Génère un lien 'Ajouter au panier' Amazon avec le tag d'affiliation."""
     if not asin:
         return ""
-    # Détecter le domaine (amazon.fr, .de, .it, etc.)
     m = re.search(r"amazon\.([a-z.]+)", amazon_url or "")
     domain = f"amazon.{m.group(1)}" if m else "amazon.fr"
     return (
         f"https://www.{domain}/gp/aws/cart/add.html"
         f"?ASIN.1={asin}&Quantity.1=1&tag={AFFILIATE_TAG}"
     )
+
+
+def build_keepa_url(asin: str, amazon_url: str = "") -> str:
+    """Lien Keepa pour l'historique de prix. 1=FR, 2=UK, 3=DE, 4=FR? Mapping Keepa."""
+    if not asin:
+        return ""
+    # Mapping domaines -> code Keepa
+    domain = "fr"
+    m = re.search(r"amazon\.([a-z.]+)", amazon_url or "")
+    if m:
+        tld = m.group(1).split(".")[0]
+        mapping = {"fr": "1", "co.uk": "2", "de": "3", "it": "4", "es": "5",
+                   "com": "1", "ca": "6", "com.be": "1"}
+        domain = mapping.get(m.group(1), "1")
+    return f"https://keepa.com/#!product/{domain}-{asin}"
 
 
 # ---------- INSTAGRAM ----------
@@ -427,6 +444,7 @@ class HealthHandler(BaseHTTPRequestHandler):
                 asin = d.get("asin") or ""
                 amazon_url = d.get("amazon_url") or ""
                 cart_url = build_cart_url(asin, amazon_url)
+                keepa_url = build_keepa_url(asin, amazon_url)
                 date_str = ""
                 if d.get("published_at"):
                     try:
@@ -448,6 +466,13 @@ class HealthHandler(BaseHTTPRequestHandler):
                             🛒 Ajouter au panier
                         </a>
                     '''
+                keepa_btn = ""
+                if keepa_url:
+                    keepa_btn = f'''
+                        <a href="{keepa_url}" target="_blank" rel="noopener" class="btn-keepa">
+                            📊 Historique prix
+                        </a>
+                    '''
 
                 deals_html += f"""
                 <div class="deal">
@@ -457,9 +482,10 @@ class HealthHandler(BaseHTTPRequestHandler):
                         <div class="price-row">{price_block}</div>
                         <div class="btn-row">
                             <a href="{url}" target="_blank" rel="noopener" class="btn-amazon">
-                                🛒 Voir le deal
+                                👀 Voir le deal
                             </a>
                             {cart_btn}
+                            {keepa_btn}
                         </div>
                         <div class="date">{date_str}</div>
                     </div>
@@ -472,6 +498,7 @@ class HealthHandler(BaseHTTPRequestHandler):
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>FlashDeal — Bons plans</title>
+<link rel="icon" href="{LOGO_URL}">
 <style>
     * {{ box-sizing: border-box; margin: 0; padding: 0; }}
     body {{
@@ -483,8 +510,18 @@ class HealthHandler(BaseHTTPRequestHandler):
     header {{
         background: linear-gradient(135deg, #ff6b35, #f7931e);
         color: white;
-        padding: 20px;
+        padding: 25px 20px 20px;
         text-align: center;
+    }}
+    .logo {{
+        height: 80px;
+        width: auto;
+        margin: 0 auto 10px;
+        display: block;
+        border-radius: 12px;
+        background: white;
+        padding: 5px;
+        box-shadow: 0 4px 12px rgba(0,0,0,0.15);
     }}
     header h1 {{ font-size: 1.8em; margin-bottom: 5px; }}
     header p {{ font-size: 0.9em; opacity: 0.95; }}
@@ -518,14 +555,14 @@ class HealthHandler(BaseHTTPRequestHandler):
         font-weight: bold;
     }}
     .btn-row {{ display: flex; gap: 8px; flex-wrap: wrap; }}
-    .btn-amazon, .btn-cart {{
+    .btn-amazon, .btn-cart, .btn-keepa {{
         display: inline-block;
-        padding: 12px 16px;
+        padding: 10px 14px;
         border-radius: 8px;
         text-decoration: none;
         font-weight: bold;
         transition: background 0.2s;
-        font-size: 0.95em;
+        font-size: 0.9em;
     }}
     .btn-amazon {{
         background: #ff9900;
@@ -537,6 +574,11 @@ class HealthHandler(BaseHTTPRequestHandler):
         color: white;
     }}
     .btn-cart:hover {{ background: #333; }}
+    .btn-keepa {{
+        background: #2c7be5;
+        color: white;
+    }}
+    .btn-keepa:hover {{ background: #1a5fb4; }}
     .date {{ color: #888; font-size: 0.8em; margin-top: 10px; }}
     .empty {{ text-align: center; padding: 40px 20px; background: white; border-radius: 12px; }}
     footer {{ text-align: center; padding: 30px 15px; color: #888; font-size: 0.85em; }}
@@ -545,7 +587,8 @@ class HealthHandler(BaseHTTPRequestHandler):
 </head>
 <body>
     <header>
-        <h1>⚡ FlashDeal</h1>
+        <img src="{LOGO_URL}" alt="FlashDeal Logo" class="logo">
+        <h1>FlashDeal</h1>
         <p>Les meilleurs bons plans, vérifiés chaque jour</p>
     </header>
     <div class="container">
@@ -663,12 +706,16 @@ def build_caption(deal: dict) -> str:
 
 
 def build_keyboard(deal: dict) -> InlineKeyboardMarkup:
-    buttons = [[InlineKeyboardButton("🛒 Voir sur Amazon", url=deal["affiliate_url"])]]
+    buttons = [[InlineKeyboardButton("👀 Voir le deal", url=deal["affiliate_url"])]]
     cart_url = build_cart_url(deal.get("asin", ""), deal.get("amazon_url", ""))
+    keepa_url = build_keepa_url(deal.get("asin", ""), deal.get("amazon_url", ""))
+    row2 = []
     if cart_url:
-        buttons.append([InlineKeyboardButton("🛒 Ajouter au panier", url=cart_url)])
-    if deal.get("asin"):
-        buttons.append([InlineKeyboardButton("📊 Historique prix", url=f"https://keepa.com/#!product/1-{deal['asin']}")])
+        row2.append(InlineKeyboardButton("🛒 Ajouter au panier", url=cart_url))
+    if keepa_url:
+        row2.append(InlineKeyboardButton("📊 Historique prix", url=keepa_url))
+    if row2:
+        buttons.append(row2)
     return InlineKeyboardMarkup(buttons)
 
 
