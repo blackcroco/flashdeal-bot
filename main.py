@@ -46,7 +46,6 @@ FB_GRAPH_URL  = "https://graph.facebook.com/v21.0"
 LOGO_URL = "https://raw.githubusercontent.com/blackcroco/flashdeal-bot/main/IMG_20261214_113559_632.jpg"
 
 # ---------- SOURCES RSS ----------
-# Seuls les flux qui existent vraiment (vérifiés 15/12/2026)
 RSS_URLS = [
     os.getenv("RSS_URL", "https://www.dealabs.com/rss/nouveaux"),
     "https://www.dealabs.com/rss/tendance",
@@ -54,21 +53,17 @@ RSS_URLS = [
 
 # ---------- NICHE & QUOTA ----------
 NICHE_KEYWORDS = [
-    # Maison / déco
     "maison", "déco", "deco", "décoration", "decoration", "intérieur", "interieur",
     "meuble", "canapé", "canape", "fauteuil", "chaise", "table", "commode",
     "armoire", "étagère", "etagere", "literie", "matelas", "oreiller", "couette",
     "rideau", "tapis", "lampe", "luminaire", "miroir", "cadre",
-    # Cuisine / électro
     "cuisine", "ustensile", "vaisselle", "casserole", "poêle", "poele",
     "cafetière", "cafetiere", "robot cuiseur", "robot pâtissier", "mixeur",
     "blender", "four", "micro-onde", "frigo", "réfrigérateur", "refrigerateur",
     "lave-vaisselle", "lave-linge", "aspirateur", "électroménager", "electromenager",
     "bouilloire", "grille-pain", "friteuse", "airfryer",
-    # Beauté / soin
     "beauté", "beaute", "parfum", "crème", "creme", "soin", "cosmétique", "cosmetique",
     "shampoing", "cheveux", "maquillage", "skincare", "sérum", "serum",
-    # Jardin / bricolage
     "jardin", "jardinage", "bricolage", "outil", "outillage", "barbecue",
     "piscine", "tondeuse", "arrosage", "potager", "chauffage", "radiateur",
     "perceuse", "visseuse", "scie", "ponceuse", "échelle", "echelle",
@@ -274,8 +269,7 @@ def db_save_published(deal: dict, image_url: str | None):
         conn.commit()
     except Exception as e:
         print(f"⚠️ db_save_published : {e}", flush=True)
-    finally:
-        conn.close()
+    finally: conn.close()
 
 
 def db_get_published(limit: int = 50) -> list[dict]:
@@ -414,7 +408,7 @@ def publish_to_facebook(deal: dict, image_url: str | None) -> bool:
         if "id" in data:
             print(f"✅ Publié sur Facebook : {data['id']}", flush=True)
             return True
-        print(f"⚠️ Erreur publish FB : {data}", flush=True)
+        print(f"⚠️ Erreur publish FB : status={r.status_code} data={data}", flush=True)
         return False
     except Exception as e:
         print(f"⚠️ Exception Facebook : {e}", flush=True)
@@ -650,8 +644,6 @@ def build_clean_amazon_url(asin: str, domain: str = "fr") -> str:
 
 
 def get_merchant_from_entry(entry) -> str:
-    """Lit pepper:merchant name depuis l'entrée RSS. Retourne le nom en minuscules."""
-    # feedparser expose pepper_merchant comme dict (ou liste de dicts selon la version)
     try:
         merchants = entry.get("pepper_merchant")
         if isinstance(merchants, list) and merchants:
@@ -660,7 +652,6 @@ def get_merchant_from_entry(entry) -> str:
             return (merchants.get("name", "") or "").lower()
     except Exception:
         pass
-    # Fallback : certains flux mettent "Amazon" dans le titre du marchand via tags
     try:
         for tag in entry.get("tags", []):
             term = (tag.get("term", "") or "").lower()
@@ -780,7 +771,6 @@ def get_amazon_og_image(amazon_url: str) -> str | None:
 
 
 def get_entry_image(entry) -> str | None:
-    """Extrait l'image depuis le summary RSS (les flux Dealabs contiennent <img>)."""
     for content in [(entry.get("summary", "") or ""), (entry.get("description", "") or "")]:
         if not content:
             continue
@@ -851,14 +841,12 @@ def parse_feed(url: str, stats: dict | None = None) -> list[dict]:
         if stats is not None:
             stats["total"] += 1
 
-        # 1. Filtre marchand (fiable, avant tout)
         merchant = get_merchant_from_entry(entry)
         if merchant and "amazon" not in merchant:
             if stats is not None:
                 stats["no_amazon"] += 1
             continue
 
-        # 2. Extraction du lien Amazon (summary/content puis scrape fallback)
         amazon_url = extract_amazon_link(entry, scrape_fallback=True, stats=stats)
         if not amazon_url:
             if stats is not None:
@@ -876,12 +864,10 @@ def parse_feed(url: str, stats: dict | None = None) -> list[dict]:
                 stats["already_seen"] += 1
             continue
 
-        # Prix depuis le summary
         summary = entry.get("summary", "") or ""
         summary_text = re.sub(r"<[^>]+>", " ", html.unescape(summary))
         old_p, new_p = extract_prices_from_text(f"{entry.get('title','')} {summary_text}")
 
-        # Prix depuis pepper:price si dispo
         try:
             merchants = entry.get("pepper_merchant")
             m0 = merchants[0] if isinstance(merchants, list) and merchants else (merchants if isinstance(merchants, dict) else None)
@@ -900,6 +886,9 @@ def parse_feed(url: str, stats: dict | None = None) -> list[dict]:
                 if o > n: discount = round((1 - n / o) * 100)
             except ValueError: pass
 
+        # Image : priorité à Amazon og:image, fallback sur l'image du summary
+        image_url = get_amazon_og_image(amazon_url) or get_entry_image(entry)
+
         deal = {
             "id": deal_id, "title": entry.get("title", "Deal Amazon"),
             "old_price": old_p, "price": new_p, "discount": discount,
@@ -907,6 +896,7 @@ def parse_feed(url: str, stats: dict | None = None) -> list[dict]:
             "amazon_url": amazon_url, "asin": asin,
             "source_link": entry.get("link", ""),
             "summary_text": summary_text[:300],
+            "image_url": image_url or "",
         }
 
         if matches_niche(deal):
@@ -954,7 +944,7 @@ async def send_deal_to_moderation(context: ContextTypes.DEFAULT_TYPE, deal: dict
     ]])
     prefix = "⚡ <b>DEAL URGENT</b>\n\n" if urgent else "🆕 <b>Deal en attente</b>\n\n"
     caption = prefix + build_caption(deal)
-    image = get_amazon_og_image(deal["amazon_url"])
+    image = deal.get("image_url") or get_amazon_og_image(deal["amazon_url"])
     try:
         if image:
             msg = await context.bot.send_photo(chat_id=MOD_GROUP_ID, photo=image, caption=caption,
@@ -973,7 +963,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ig_status = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v0.9.1</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v0.9.2</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"📸 Instagram : {ig_status}\n"
@@ -1091,7 +1081,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     deal = pending["deal"]; is_urg = pending["is_urgent"]
     if action == "pub":
         caption = build_caption(deal)
-        image = get_amazon_og_image(deal["amazon_url"])
+        image = deal.get("image_url") or get_amazon_og_image(deal["amazon_url"])
         try:
             if image:
                 await context.bot.send_photo(chat_id=CHANNEL_ID, photo=image, caption=caption,
@@ -1155,7 +1145,7 @@ async def flush_night_deals(context: ContextTypes.DEFAULT_TYPE):
                 InlineKeyboardButton("❌ Rejeter", callback_data=f"rej:{uid}"),
             ]])
             caption = "⚡ <b>DEAL URGENT (nuit)</b>\n\n" + build_caption(deal)
-            image = get_amazon_og_image(deal["amazon_url"])
+            image = deal.get("image_url") or get_amazon_og_image(deal["amazon_url"])
             try:
                 if image:
                     msg = await context.bot.send_photo(chat_id=MOD_GROUP_ID, photo=image, caption=caption,
@@ -1195,7 +1185,7 @@ async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
 # ---------- MAIN ----------
 def main():
     threading.Thread(target=run_health_server, daemon=True).start()
-    print("🤖 FlashDeal v0.9.1 en écoute...", flush=True)
+    print("🤖 FlashDeal v0.9.2 en écoute...", flush=True)
     db_init()
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_ok = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
