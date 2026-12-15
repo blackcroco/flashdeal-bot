@@ -67,6 +67,7 @@ NICHE_KEYWORDS = [
     "jardin", "jardinage", "bricolage", "outil", "outillage", "barbecue",
     "piscine", "tondeuse", "arrosage", "potager", "chauffage", "radiateur",
     "perceuse", "visseuse", "scie", "ponceuse", "échelle", "echelle",
+    "multimètre", "multimetre", "pince", "mesure",
 ]
 URGENT_KEYWORDS = [
     "flash", "erreur de prix", "erreur prix", "stock limité", "stock limite",
@@ -394,19 +395,25 @@ def publish_to_facebook(deal: dict, image_url: str | None) -> bool:
         return False
     caption = build_social_caption(deal)
     try:
+        # 1. Essayer avec photo
         if image_url:
             r = requests.post(
                 f"{FB_GRAPH_URL}/{FB_PAGE_ID}/photos",
                 data={"url": image_url, "caption": caption, "access_token": FB_PAGE_TOKEN},
                 timeout=20,)
-        else:
-            r = requests.post(
-                f"{FB_GRAPH_URL}/{FB_PAGE_ID}/feed",
-                data={"message": caption, "access_token": FB_PAGE_TOKEN},
-                timeout=20,)
+            data = r.json()
+            if "id" in data:
+                print(f"✅ Publié sur Facebook (photo) : {data['id']}", flush=True)
+                return True
+            print(f"⚠️ Facebook /photos échoué : {data} — fallback /feed", flush=True)
+        # 2. Fallback texte seul
+        r = requests.post(
+            f"{FB_GRAPH_URL}/{FB_PAGE_ID}/feed",
+            data={"message": caption, "access_token": FB_PAGE_TOKEN},
+            timeout=20,)
         data = r.json()
         if "id" in data:
-            print(f"✅ Publié sur Facebook : {data['id']}", flush=True)
+            print(f"✅ Publié sur Facebook (texte) : {data['id']}", flush=True)
             return True
         print(f"⚠️ Erreur publish FB : status={r.status_code} data={data}", flush=True)
         return False
@@ -733,14 +740,38 @@ def extract_amazon_link(entry, scrape_fallback: bool = True, stats: dict | None 
 
 
 def extract_prices_from_text(text: str) -> tuple[str | None, str | None]:
+    """Extrait ancien prix et nouveau prix. Gère <del>, <s>, <strike>, et prix sans décimales."""
     if not text:
         return None, None
-    text = html.unescape(text)
-    prices = re.findall(r"(\d+[.,]\d{2})\s*€", text)
+    decoded = html.unescape(text)
+
+    # 1. Chercher dans les balises <del>, <s>, <strike> (ancien prix explicite)
+    old_price = None
+    try:
+        soup = BeautifulSoup(decoded, "html.parser")
+        for tag in soup.find_all(["del", "s", "strike"]):
+            m = re.search(r"(\d+(?:[.,]\d{2})?)\s*€", tag.get_text(" "))
+            if m:
+                old_price = m.group(1).replace(".", ",")
+                break
+    except Exception:
+        pass
+
+    # 2. Prix génériques dans le texte
+    prices = re.findall(r"(\d+(?:[.,]\d{2})?)\s*€", decoded)
+    prices = [p.replace(".", ",") for p in prices]
+
+    if old_price and prices:
+        # Trouver un prix différent de old_price
+        for p in prices:
+            if p != old_price:
+                return old_price, p
+        return old_price, old_price
+
     if len(prices) >= 2:
-        return prices[0].replace(".", ","), prices[1].replace(".", ",")
+        return prices[0], prices[1]
     if len(prices) == 1:
-        return None, prices[0].replace(".", ",")
+        return None, prices[0]
     return None, None
 
 
@@ -886,7 +917,6 @@ def parse_feed(url: str, stats: dict | None = None) -> list[dict]:
                 if o > n: discount = round((1 - n / o) * 100)
             except ValueError: pass
 
-        # Image : priorité à Amazon og:image, fallback sur l'image du summary
         image_url = get_amazon_og_image(amazon_url) or get_entry_image(entry)
 
         deal = {
@@ -963,7 +993,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ig_status = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v0.9.2</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v0.9.3</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"📸 Instagram : {ig_status}\n"
@@ -1185,7 +1215,7 @@ async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
 # ---------- MAIN ----------
 def main():
     threading.Thread(target=run_health_server, daemon=True).start()
-    print("🤖 FlashDeal v0.9.2 en écoute...", flush=True)
+    print("🤖 FlashDeal v0.9.3 en écoute...", flush=True)
     db_init()
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_ok = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
