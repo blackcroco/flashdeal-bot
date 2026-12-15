@@ -94,47 +94,33 @@ def db_init():
         return
     try:
         with conn.cursor() as cur:
-            cur.execute("""
-                CREATE TABLE IF NOT EXISTS seen_deals (
-                    deal_id TEXT PRIMARY KEY,
-                    created_at TIMESTAMP DEFAULT NOW()
-                )
-            """)
-            cur.execute("""
-                CREATE TABLE IF NOT EXISTS daily_stats (
-                    date DATE PRIMARY KEY,
-                    standard_count INTEGER DEFAULT 0,
-                    urgent_count INTEGER DEFAULT 0
-                )
-            """)
-            cur.execute("""
-                CREATE TABLE IF NOT EXISTS pending_deals (
-                    uid TEXT PRIMARY KEY,
-                    deal_data JSONB NOT NULL,
-                    created_at TIMESTAMP DEFAULT NOW(),
-                    is_urgent BOOLEAN DEFAULT FALSE,
-                    message_id BIGINT
-                )
-            """)
-            cur.execute("""
-                CREATE TABLE IF NOT EXISTS published_deals (
-                    id SERIAL PRIMARY KEY,
-                    deal_id TEXT UNIQUE,
-                    title TEXT NOT NULL,
-                    price TEXT,
-                    old_price TEXT,
-                    discount INTEGER,
-                    affiliate_url TEXT NOT NULL,
-                    amazon_url TEXT,
-                    asin TEXT,
-                    image_url TEXT,
-                    published_at TIMESTAMP DEFAULT NOW()
-                )
-            """)
-            cur.execute("""
-                CREATE INDEX IF NOT EXISTS idx_published_at 
-                ON published_deals(published_at DESC)
-            """)
+            cur.execute("""CREATE TABLE IF NOT EXISTS seen_deals (
+                deal_id TEXT PRIMARY KEY,
+                created_at TIMESTAMP DEFAULT NOW())""")
+            cur.execute("""CREATE TABLE IF NOT EXISTS daily_stats (
+                date DATE PRIMARY KEY,
+                standard_count INTEGER DEFAULT 0,
+                urgent_count INTEGER DEFAULT 0)""")
+            cur.execute("""CREATE TABLE IF NOT EXISTS pending_deals (
+                uid TEXT PRIMARY KEY,
+                deal_data JSONB NOT NULL,
+                created_at TIMESTAMP DEFAULT NOW(),
+                is_urgent BOOLEAN DEFAULT FALSE,
+                message_id BIGINT)""")
+            cur.execute("""CREATE TABLE IF NOT EXISTS published_deals (
+                id SERIAL PRIMARY KEY,
+                deal_id TEXT UNIQUE,
+                title TEXT NOT NULL,
+                price TEXT,
+                old_price TEXT,
+                discount INTEGER,
+                affiliate_url TEXT NOT NULL,
+                amazon_url TEXT,
+                asin TEXT,
+                image_url TEXT,
+                published_at TIMESTAMP DEFAULT NOW())""")
+            cur.execute("""CREATE INDEX IF NOT EXISTS idx_published_at 
+                ON published_deals(published_at DESC)""")
         conn.commit()
         print("✅ Tables Neon prêtes", flush=True)
     except Exception as e:
@@ -145,57 +131,41 @@ def db_init():
 
 def db_is_seen(deal_id: str) -> bool:
     conn = db_connect()
-    if not conn:
-        return False
+    if not conn: return False
     try:
         with conn.cursor() as cur:
             cur.execute("SELECT 1 FROM seen_deals WHERE deal_id = %s", (deal_id,))
             return cur.fetchone() is not None
-    except Exception:
-        return False
-    finally:
-        conn.close()
+    except Exception: return False
+    finally: conn.close()
 
 
 def db_mark_seen(deal_id: str):
     conn = db_connect()
-    if not conn:
-        return
+    if not conn: return
     try:
         with conn.cursor() as cur:
-            cur.execute(
-                "INSERT INTO seen_deals (deal_id) VALUES (%s) ON CONFLICT DO NOTHING",
-                (deal_id,),
-            )
+            cur.execute("INSERT INTO seen_deals (deal_id) VALUES (%s) ON CONFLICT DO NOTHING", (deal_id,))
         conn.commit()
-    except Exception:
-        pass
-    finally:
-        conn.close()
+    except Exception: pass
+    finally: conn.close()
 
 
 def db_get_today_stats() -> tuple[int, int]:
     conn = db_connect()
-    if not conn:
-        return 0, 0
+    if not conn: return 0, 0
     try:
         with conn.cursor() as cur:
-            cur.execute(
-                "SELECT standard_count, urgent_count FROM daily_stats WHERE date = %s",
-                (date.today(),),
-            )
+            cur.execute("SELECT standard_count, urgent_count FROM daily_stats WHERE date = %s", (date.today(),))
             row = cur.fetchone()
             return (row[0], row[1]) if row else (0, 0)
-    except Exception:
-        return 0, 0
-    finally:
-        conn.close()
+    except Exception: return 0, 0
+    finally: conn.close()
 
 
 def db_inc_stat(is_urgent: bool):
     conn = db_connect()
-    if not conn:
-        return
+    if not conn: return
     try:
         with conn.cursor() as cur:
             cur.execute(
@@ -204,106 +174,73 @@ def db_inc_stat(is_urgent: bool):
                 "standard_count = daily_stats.standard_count + %s, "
                 "urgent_count = daily_stats.urgent_count + %s",
                 (date.today(), 0 if is_urgent else 1, 1 if is_urgent else 0,
-                 0 if is_urgent else 1, 1 if is_urgent else 0),
-            )
+                 0 if is_urgent else 1, 1 if is_urgent else 0),)
         conn.commit()
-    except Exception:
-        pass
-    finally:
-        conn.close()
+    except Exception: pass
+    finally: conn.close()
 
 
 def db_save_pending(uid: str, deal: dict, is_urgent: bool):
     conn = db_connect()
-    if not conn:
-        return
+    if not conn: return
     try:
         with conn.cursor() as cur:
-            cur.execute(
-                "INSERT INTO pending_deals (uid, deal_data, is_urgent) VALUES (%s, %s, %s) "
-                "ON CONFLICT (uid) DO NOTHING",
-                (uid, json.dumps(deal), is_urgent),
-            )
+            cur.execute("INSERT INTO pending_deals (uid, deal_data, is_urgent) VALUES (%s, %s, %s) ON CONFLICT (uid) DO NOTHING",
+                        (uid, json.dumps(deal), is_urgent))
         conn.commit()
-    except Exception:
-        pass
-    finally:
-        conn.close()
+    except Exception: pass
+    finally: conn.close()
 
 
 def db_update_pending_msg(uid: str, message_id: int):
     conn = db_connect()
-    if not conn:
-        return
+    if not conn: return
     try:
         with conn.cursor() as cur:
-            cur.execute(
-                "UPDATE pending_deals SET message_id = %s WHERE uid = %s",
-                (message_id, uid),
-            )
+            cur.execute("UPDATE pending_deals SET message_id = %s WHERE uid = %s", (message_id, uid))
         conn.commit()
-    except Exception:
-        pass
-    finally:
-        conn.close()
+    except Exception: pass
+    finally: conn.close()
 
 
 def db_remove_pending(uid: str):
     conn = db_connect()
-    if not conn:
-        return
+    if not conn: return
     try:
         with conn.cursor() as cur:
             cur.execute("DELETE FROM pending_deals WHERE uid = %s", (uid,))
         conn.commit()
-    except Exception:
-        pass
-    finally:
-        conn.close()
+    except Exception: pass
+    finally: conn.close()
 
 
 def db_get_expired_pending() -> list[dict]:
     conn = db_connect()
-    if not conn:
-        return []
+    if not conn: return []
     try:
         with conn.cursor() as cur:
-            cur.execute(
-                "SELECT uid, message_id FROM pending_deals "
-                "WHERE created_at < NOW() - INTERVAL '%s hours'",
-                (VALIDITY_HOURS,),
-            )
+            cur.execute("SELECT uid, message_id FROM pending_deals WHERE created_at < NOW() - INTERVAL '%s hours'", (VALIDITY_HOURS,))
             return [{"uid": r[0], "message_id": r[1]} for r in cur.fetchall()]
-    except Exception:
-        return []
-    finally:
-        conn.close()
+    except Exception: return []
+    finally: conn.close()
 
 
 def db_get_pending_deal(uid: str) -> dict | None:
     conn = db_connect()
-    if not conn:
-        return None
+    if not conn: return None
     try:
         with conn.cursor() as cur:
-            cur.execute(
-                "SELECT deal_data, is_urgent, message_id FROM pending_deals WHERE uid = %s",
-                (uid,),
-            )
+            cur.execute("SELECT deal_data, is_urgent, message_id FROM pending_deals WHERE uid = %s", (uid,))
             row = cur.fetchone()
-            if not row:
-                return None
+            if not row: return None
             return {"deal": row[0], "is_urgent": row[1], "message_id": row[2]}
-    except Exception:
-        return None
-    finally:
-        conn.close()
+    except Exception: return None
+    finally: conn.close()
 
 
 def db_save_published(deal: dict, image_url: str | None):
     conn = db_connect()
-    if not conn:
-        return
+    if not conn: return
     try:
         with conn.cursor() as cur:
             cur.execute("""
@@ -311,69 +248,54 @@ def db_save_published(deal: dict, image_url: str | None):
                 (deal_id, title, price, old_price, discount, affiliate_url, amazon_url, asin, image_url)
                 VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
                 ON CONFLICT (deal_id) DO UPDATE SET
-                    title = EXCLUDED.title,
-                    price = EXCLUDED.price,
-                    old_price = EXCLUDED.old_price,
-                    discount = EXCLUDED.discount,
+                    title = EXCLUDED.title, price = EXCLUDED.price,
+                    old_price = EXCLUDED.old_price, discount = EXCLUDED.discount,
                     image_url = EXCLUDED.image_url
-            """, (
-                deal["id"],
-                deal["title"],
-                deal.get("price"),
-                deal.get("old_price"),
-                deal.get("discount"),
-                deal["affiliate_url"],
-                deal.get("amazon_url"),
-                deal.get("asin"),
-                image_url,
-            ))
+            """, (deal["id"], deal["title"], deal.get("price"), deal.get("old_price"),
+                  deal.get("discount"), deal["affiliate_url"], deal.get("amazon_url"),
+                  deal.get("asin"), image_url))
         conn.commit()
     except Exception as e:
         print(f"⚠️ db_save_published : {e}", flush=True)
-    finally:
-        conn.close()
+    finally: conn.close()
 
 
 def db_get_published(limit: int = 50) -> list[dict]:
     conn = db_connect()
-    if not conn:
-        return []
+    if not conn: return []
     try:
         with conn.cursor() as cur:
-            cur.execute("""
-                SELECT deal_id, title, price, old_price, discount, affiliate_url, 
+            cur.execute("""SELECT deal_id, title, price, old_price, discount, affiliate_url, 
                        amazon_url, asin, image_url, published_at
-                FROM published_deals
-                ORDER BY published_at DESC
-                LIMIT %s
-            """, (limit,))
+                FROM published_deals ORDER BY published_at DESC LIMIT %s""", (limit,))
             rows = cur.fetchall()
-            return [
-                {
-                    "deal_id": r[0],
-                    "title": r[1],
-                    "price": r[2],
-                    "old_price": r[3],
-                    "discount": r[4],
-                    "affiliate_url": r[5],
-                    "amazon_url": r[6],
-                    "asin": r[7],
-                    "image_url": r[8],
-                    "published_at": r[9],
-                }
-                for r in rows
-            ]
+            return [{"deal_id": r[0], "title": r[1], "price": r[2], "old_price": r[3],
+                     "discount": r[4], "affiliate_url": r[5], "amazon_url": r[6],
+                     "asin": r[7], "image_url": r[8], "published_at": r[9]} for r in rows]
     except Exception as e:
         print(f"⚠️ db_get_published : {e}", flush=True)
         return []
-    finally:
-        conn.close()
+    finally: conn.close()
+
+
+# ---------- HELPERS PANIER ----------
+def build_cart_url(asin: str, amazon_url: str = "") -> str:
+    """Génère un lien 'Ajouter au panier' Amazon avec le tag d'affiliation."""
+    if not asin:
+        return ""
+    # Détecter le domaine (amazon.fr, .de, .it, etc.)
+    m = re.search(r"amazon\.([a-z.]+)", amazon_url or "")
+    domain = f"amazon.{m.group(1)}" if m else "amazon.fr"
+    return (
+        f"https://www.{domain}/gp/aws/cart/add.html"
+        f"?ASIN.1={asin}&Quantity.1=1&tag={AFFILIATE_TAG}"
+    )
 
 
 # ---------- INSTAGRAM ----------
 def get_hashtags(title: str) -> str:
     title_lower = title.lower()
-    hashtags = ["#bonplan", "#amazon", "#dealdujour", "#flashdeal", "#promo", "#bonsplans"]
+    hashtags = ["#bonplan", "#dealdujour", "#flashdeal", "#promo", "#bonsplans"]
     if any(w in title_lower for w in ["cuisine", "casserole", "poêle", "robot", "cafetière", "ustensile", "vaisselle"]):
         hashtags += ["#cuisine", "#cuisson", "#ustensiles", "#cuisinemaison"]
     if any(w in title_lower for w in ["maison", "déco", "lampe", "tapis", "rideau", "meuble", "literie", "canapé"]):
@@ -414,27 +336,17 @@ def publish_to_instagram(deal: dict, image_url: str | None) -> bool:
     try:
         r1 = requests.post(
             f"{IG_GRAPH_URL}/{IG_USER_ID}/media",
-            data={
-                "image_url": image_url,
-                "caption": caption,
-                "access_token": IG_ACCESS_TOKEN,
-            },
-            timeout=20,
-        )
+            data={"image_url": image_url, "caption": caption, "access_token": IG_ACCESS_TOKEN},
+            timeout=20,)
         data1 = r1.json()
         if "id" not in data1:
             print(f"⚠️ Erreur container IG : {data1}", flush=True)
             return False
         container_id = data1["id"]
-
         r2 = requests.post(
             f"{IG_GRAPH_URL}/{IG_USER_ID}/media_publish",
-            data={
-                "creation_id": container_id,
-                "access_token": IG_ACCESS_TOKEN,
-            },
-            timeout=20,
-        )
+            data={"creation_id": container_id, "access_token": IG_ACCESS_TOKEN},
+            timeout=20,)
         data2 = r2.json()
         if "id" in data2:
             print(f"✅ Publié sur Instagram : {data2['id']}", flush=True)
@@ -456,22 +368,13 @@ def publish_to_facebook(deal: dict, image_url: str | None) -> bool:
         if image_url:
             r = requests.post(
                 f"{FB_GRAPH_URL}/{FB_PAGE_ID}/photos",
-                data={
-                    "url": image_url,
-                    "caption": caption,
-                    "access_token": FB_PAGE_TOKEN,
-                },
-                timeout=20,
-            )
+                data={"url": image_url, "caption": caption, "access_token": FB_PAGE_TOKEN},
+                timeout=20,)
         else:
             r = requests.post(
                 f"{FB_GRAPH_URL}/{FB_PAGE_ID}/feed",
-                data={
-                    "message": caption,
-                    "access_token": FB_PAGE_TOKEN,
-                },
-                timeout=20,
-            )
+                data={"message": caption, "access_token": FB_PAGE_TOKEN},
+                timeout=20,)
         data = r.json()
         if "id" in data:
             print(f"✅ Publié sur Facebook : {data['id']}", flush=True)
@@ -521,6 +424,9 @@ class HealthHandler(BaseHTTPRequestHandler):
                 old_price = d.get("old_price") or ""
                 discount = d.get("discount")
                 url = d.get("affiliate_url", "#")
+                asin = d.get("asin") or ""
+                amazon_url = d.get("amazon_url") or ""
+                cart_url = build_cart_url(asin, amazon_url)
                 date_str = ""
                 if d.get("published_at"):
                     try:
@@ -535,15 +441,26 @@ class HealthHandler(BaseHTTPRequestHandler):
                 if discount:
                     price_block += f' <span class="discount">-{discount}%</span>'
 
+                cart_btn = ""
+                if cart_url:
+                    cart_btn = f'''
+                        <a href="{cart_url}" target="_blank" rel="noopener" class="btn-cart">
+                            🛒 Ajouter au panier
+                        </a>
+                    '''
+
                 deals_html += f"""
                 <div class="deal">
                     {f'<img src="{img}" alt="produit" loading="lazy">' if img else ''}
                     <div class="deal-body">
                         <h2>{title}</h2>
                         <div class="price-row">{price_block}</div>
-                        <a href="{url}" target="_blank" rel="noopener" class="btn-amazon">
-                            🛒 Voir sur Amazon
-                        </a>
+                        <div class="btn-row">
+                            <a href="{url}" target="_blank" rel="noopener" class="btn-amazon">
+                                🛒 Voir le deal
+                            </a>
+                            {cart_btn}
+                        </div>
                         <div class="date">{date_str}</div>
                     </div>
                 </div>
@@ -554,7 +471,7 @@ class HealthHandler(BaseHTTPRequestHandler):
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>FlashDeal — Bons plans Amazon</title>
+<title>FlashDeal — Bons plans</title>
 <style>
     * {{ box-sizing: border-box; margin: 0; padding: 0; }}
     body {{
@@ -600,18 +517,26 @@ class HealthHandler(BaseHTTPRequestHandler):
         font-size: 0.85em;
         font-weight: bold;
     }}
-    .btn-amazon {{
+    .btn-row {{ display: flex; gap: 8px; flex-wrap: wrap; }}
+    .btn-amazon, .btn-cart {{
         display: inline-block;
-        background: #ff9900;
-        color: #111;
-        padding: 12px 20px;
+        padding: 12px 16px;
         border-radius: 8px;
         text-decoration: none;
         font-weight: bold;
-        margin-top: 5px;
         transition: background 0.2s;
+        font-size: 0.95em;
+    }}
+    .btn-amazon {{
+        background: #ff9900;
+        color: #111;
     }}
     .btn-amazon:hover {{ background: #e68a00; }}
+    .btn-cart {{
+        background: #1d1d1f;
+        color: white;
+    }}
+    .btn-cart:hover {{ background: #333; }}
     .date {{ color: #888; font-size: 0.8em; margin-top: 10px; }}
     .empty {{ text-align: center; padding: 40px 20px; background: white; border-radius: 12px; }}
     footer {{ text-align: center; padding: 30px 15px; color: #888; font-size: 0.85em; }}
@@ -621,7 +546,7 @@ class HealthHandler(BaseHTTPRequestHandler):
 <body>
     <header>
         <h1>⚡ FlashDeal</h1>
-        <p>Les meilleurs bons plans Amazon, vérifiés chaque jour</p>
+        <p>Les meilleurs bons plans, vérifiés chaque jour</p>
     </header>
     <div class="container">
         {deals_html}
@@ -653,13 +578,11 @@ def add_affiliate_tag(url: str) -> str:
 
 def extract_amazon_link(entry) -> str | None:
     link = entry.get("link", "")
-    if "amazon." in link:
-        return link
+    if "amazon." in link: return link
     content = entry.get("summary", "") or ""
     soup = BeautifulSoup(content, "html.parser")
     for a in soup.find_all("a", href=True):
-        if "amazon." in a["href"]:
-            return a["href"]
+        if "amazon." in a["href"]: return a["href"]
     m = re.search(r"https?://[^\s\"']*amazon\.[^\s\"']*", content)
     return m.group(0) if m else None
 
@@ -674,22 +597,18 @@ def extract_prices_from_text(text: str) -> tuple[str | None, str | None]:
 
 
 def scrape_dealabs_prices(url: str) -> tuple[str | None, str | None]:
-    if "dealabs.com" not in url:
-        return None, None
+    if "dealabs.com" not in url: return None, None
     try:
         r = requests.get(url, timeout=10, headers={"User-Agent": "Mozilla/5.0"})
-        if r.status_code != 200:
-            return None, None
+        if r.status_code != 200: return None, None
         soup = BeautifulSoup(r.text, "lxml")
         og = soup.find("meta", attrs={"property": "og:description"})
         if og and og.get("content"):
             old_p, new_p = extract_prices_from_text(og["content"])
-            if new_p:
-                return old_p, new_p
+            if new_p: return old_p, new_p
         text = soup.get_text(" ", strip=True)
         return extract_prices_from_text(text)
-    except Exception:
-        return None, None
+    except Exception: return None, None
 
 
 def extract_asin(url: str) -> str:
@@ -699,17 +618,12 @@ def extract_asin(url: str) -> str:
 
 def get_amazon_og_image(amazon_url: str) -> str | None:
     try:
-        r = requests.get(amazon_url, timeout=10, headers={
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
-        })
-        if r.status_code != 200:
-            return None
+        r = requests.get(amazon_url, timeout=10, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
+        if r.status_code != 200: return None
         soup = BeautifulSoup(r.text, "lxml")
         og = soup.find("meta", attrs={"property": "og:image"})
-        if og and og.get("content"):
-            return og["content"]
-    except Exception:
-        return None
+        if og and og.get("content"): return og["content"]
+    except Exception: return None
     return None
 
 
@@ -720,10 +634,8 @@ def matches_niche(deal: dict) -> bool:
 
 def is_urgent(deal: dict) -> bool:
     title = deal.get("title", "").lower()
-    if any(kw in title for kw in URGENT_KEYWORDS):
-        return True
-    if deal.get("discount") and deal["discount"] >= 50:
-        return True
+    if any(kw in title for kw in URGENT_KEYWORDS): return True
+    if deal.get("discount") and deal["discount"] >= 50: return True
     return False
 
 
@@ -742,29 +654,21 @@ def is_night() -> bool:
 def build_caption(deal: dict) -> str:
     title = html.escape(deal["title"][:200])
     lines = [f"🔥 <b>{title}</b>", ""]
-    if deal.get("old_price"):
-        lines.append(f"<s>{deal['old_price']} €</s>")
-    if deal.get("price"):
-        lines.append(f"💰 <b>{deal['price']} €</b>")
-    if deal.get("discount"):
-        lines.append(f"📉 <b>-{deal['discount']}%</b>")
-    if deal.get("price") or deal.get("old_price"):
-        lines.append("")
+    if deal.get("old_price"): lines.append(f"<s>{deal['old_price']} €</s>")
+    if deal.get("price"): lines.append(f"💰 <b>{deal['price']} €</b>")
+    if deal.get("discount"): lines.append(f"📉 <b>-{deal['discount']}%</b>")
+    if deal.get("price") or deal.get("old_price"): lines.append("")
     lines.append(f"🔗 <a href='{deal['affiliate_url']}'>Voir sur Amazon</a>")
     return "\n".join(lines)
 
 
 def build_keyboard(deal: dict) -> InlineKeyboardMarkup:
-    buttons = [
-        [InlineKeyboardButton("🛒 Voir sur Amazon", url=deal["affiliate_url"])],
-    ]
+    buttons = [[InlineKeyboardButton("🛒 Voir sur Amazon", url=deal["affiliate_url"])]]
+    cart_url = build_cart_url(deal.get("asin", ""), deal.get("amazon_url", ""))
+    if cart_url:
+        buttons.append([InlineKeyboardButton("🛒 Ajouter au panier", url=cart_url)])
     if deal.get("asin"):
-        buttons.append([
-            InlineKeyboardButton(
-                "📊 Historique prix",
-                url=f"https://keepa.com/#!product/1-{deal['asin']}",
-            )
-        ])
+        buttons.append([InlineKeyboardButton("📊 Historique prix", url=f"https://keepa.com/#!product/1-{deal['asin']}")])
     return InlineKeyboardMarkup(buttons)
 
 
@@ -773,38 +677,26 @@ def parse_feed(url: str) -> list[dict]:
     deals = []
     for entry in feed.entries:
         amazon_url = extract_amazon_link(entry)
-        if not amazon_url:
-            continue
+        if not amazon_url: continue
         deal_id = entry.get("id") or entry.get("link", "")
-        if db_is_seen(deal_id):
-            continue
-        old_p, new_p = extract_prices_from_text(
-            f"{entry.get('title','')} {entry.get('summary','')}"
-        )
-        if not new_p:
-            old_p, new_p = scrape_dealabs_prices(entry.get("link", ""))
+        if db_is_seen(deal_id): continue
+        old_p, new_p = extract_prices_from_text(f"{entry.get('title','')} {entry.get('summary','')}")
+        if not new_p: old_p, new_p = scrape_dealabs_prices(entry.get("link", ""))
         discount = None
         if old_p and new_p:
             try:
                 o = float(old_p.replace(",", "."))
                 n = float(new_p.replace(",", "."))
-                if o > n:
-                    discount = round((1 - n / o) * 100)
-            except ValueError:
-                pass
+                if o > n: discount = round((1 - n / o) * 100)
+            except ValueError: pass
         deal = {
-            "id": deal_id,
-            "title": entry.get("title", "Deal Amazon"),
-            "old_price": old_p,
-            "price": new_p,
-            "discount": discount,
+            "id": deal_id, "title": entry.get("title", "Deal Amazon"),
+            "old_price": old_p, "price": new_p, "discount": discount,
             "affiliate_url": add_affiliate_tag(amazon_url),
-            "amazon_url": amazon_url,
-            "asin": extract_asin(amazon_url),
+            "amazon_url": amazon_url, "asin": extract_asin(amazon_url),
             "source_link": entry.get("link", ""),
         }
-        if matches_niche(deal):
-            deals.append(deal)
+        if matches_niche(deal): deals.append(deal)
     return deals
 
 
@@ -829,45 +721,30 @@ async def send_deal_to_moderation(context: ContextTypes.DEFAULT_TYPE, deal: dict
     urgent = is_urgent(deal)
     standard_count, _ = db_get_today_stats()
     if not urgent and standard_count >= QUOTA_MAX_STANDARD:
-        print(f"⏸️ Quota standard atteint", flush=True)
-        return
+        print(f"⏸️ Quota standard atteint", flush=True); return
     if not urgent and not in_slot():
-        print(f"⏸️ Hors créneau", flush=True)
-        return
+        print(f"⏸️ Hors créneau", flush=True); return
     if urgent and is_night():
         uid = f"night-{deal['id'][-8:]}"
-        db_mark_seen(deal["id"])
-        db_save_pending(uid, deal, True)
-        print(f"🌙 Deal urgent stocké pour 8h", flush=True)
-        return
+        db_mark_seen(deal["id"]); db_save_pending(uid, deal, True)
+        print(f"🌙 Deal urgent stocké pour 8h", flush=True); return
     db_mark_seen(deal["id"])
     uid = f"{'u' if urgent else 's'}-{deal['id'][-8:]}"
     db_save_pending(uid, deal, urgent)
-    keyboard = InlineKeyboardMarkup([
-        [
-            InlineKeyboardButton("✅ Publier", callback_data=f"pub:{uid}"),
-            InlineKeyboardButton("❌ Rejeter", callback_data=f"rej:{uid}"),
-        ]
-    ])
+    keyboard = InlineKeyboardMarkup([[
+        InlineKeyboardButton("✅ Publier", callback_data=f"pub:{uid}"),
+        InlineKeyboardButton("❌ Rejeter", callback_data=f"rej:{uid}"),
+    ]])
     prefix = "⚡ <b>DEAL URGENT</b>\n\n" if urgent else "🆕 <b>Deal en attente</b>\n\n"
     caption = prefix + build_caption(deal)
     image = get_amazon_og_image(deal["amazon_url"])
     try:
         if image:
-            msg = await context.bot.send_photo(
-                chat_id=MOD_GROUP_ID,
-                photo=image,
-                caption=caption,
-                parse_mode=ParseMode.HTML,
-                reply_markup=keyboard,
-            )
+            msg = await context.bot.send_photo(chat_id=MOD_GROUP_ID, photo=image, caption=caption,
+                                               parse_mode=ParseMode.HTML, reply_markup=keyboard)
         else:
-            msg = await context.bot.send_message(
-                chat_id=MOD_GROUP_ID,
-                text=caption,
-                parse_mode=ParseMode.HTML,
-                reply_markup=keyboard,
-            )
+            msg = await context.bot.send_message(chat_id=MOD_GROUP_ID, text=caption,
+                                                 parse_mode=ParseMode.HTML, reply_markup=keyboard)
         db_update_pending_msg(uid, msg.message_id)
     except Exception as e:
         print(f"⚠️ envoi deal : {e}", flush=True)
@@ -885,124 +762,78 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"📸 Instagram : {ig_status}\n"
         f"📘 Facebook : {fb_status}\n"
         f"📡 Sources : {len(RSS_URLS)} flux\n\n"
-        f"/scan — scanner maintenant\n"
-        f"/test — deal factice\n"
-        f"/test_insta — test publication Instagram\n"
-        f"/test_fb — test publication Facebook\n"
-        f"/cancel — vider la file\n"
-        f"/help — aide",
-        parse_mode=ParseMode.HTML,
-    )
+        f"/scan — scanner maintenant\n/test — deal factice\n"
+        f"/test_insta — test Instagram\n/test_fb — test Facebook\n"
+        f"/cancel — vider la file\n/help — aide",
+        parse_mode=ParseMode.HTML)
 
 
 async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         "📖 <b>Commandes</b>\n\n"
-        "/scan — scanne tous les flux RSS\n"
-        "/test — deal factice sur le canal\n"
-        "/test_insta — teste Instagram\n"
-        "/test_fb — teste Facebook\n"
+        "/scan — scanne tous les flux RSS\n/test — deal factice sur le canal\n"
+        "/test_insta — teste Instagram\n/test_fb — teste Facebook\n"
         "/cancel — vide la file d'attente\n\n"
-        "🤖 <b>Auto</b> :\n"
-        "• Urgents → immédiat (nuit : 8h)\n"
+        "🤖 <b>Auto</b> :\n• Urgents → immédiat (nuit : 8h)\n"
         "• Standards → créneaux 8-10h, 12-14h, 18-20h\n"
-        "• Max 5 standards/jour\n"
-        "• Validité 4h\n"
+        "• Max 5 standards/jour\n• Validité 4h\n"
         "• Publication Telegram + Instagram + Facebook + mini-site au clic ✅",
-        parse_mode=ParseMode.HTML,
-    )
+        parse_mode=ParseMode.HTML)
 
 
 async def cancel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if update.effective_user.id != OWNER_ID:
-        return
+    if update.effective_user.id != OWNER_ID: return
     PENDING.clear()
     await update.message.reply_text("🗑️ File vidée.")
 
 
 async def scan_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != OWNER_ID:
-        await update.message.reply_text("⛔ Réservé au propriétaire.")
-        return
+        await update.message.reply_text("⛔ Réservé au propriétaire."); return
     await update.message.reply_text("🔎 Scan des flux en cours...")
     deals = parse_all_feeds()
     if not deals:
-        await update.message.reply_text("Aucun nouveau deal dans la niche.")
-        return
+        await update.message.reply_text("Aucun nouveau deal dans la niche."); return
     sent = 0
     for deal in deals[:15]:
-        await send_deal_to_moderation(context, deal)
-        sent += 1
+        await send_deal_to_moderation(context, deal); sent += 1
     await update.message.reply_text(f"✅ {sent} deal(s) traité(s).")
 
 
 async def test_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if update.effective_user.id != OWNER_ID:
-        return
-    fake = {
-        "id": f"test-{datetime.now().timestamp()}",
-        "title": "Robot cuiseur Moulinex — Test",
-        "old_price": "199,99",
-        "price": "89,99",
-        "discount": 55,
-        "affiliate_url": f"https://www.amazon.fr/dp/B000TEST00?tag={AFFILIATE_TAG}",
-        "amazon_url": "https://www.amazon.fr/dp/B000TEST00",
-        "asin": "B000TEST00",
-        "source_link": "#",
-    }
-    await context.bot.send_message(
-        chat_id=CHANNEL_ID,
-        text=build_caption(fake),
-        parse_mode=ParseMode.HTML,
-        reply_markup=build_keyboard(fake),
-    )
+    if update.effective_user.id != OWNER_ID: return
+    fake = {"id": f"test-{datetime.now().timestamp()}", "title": "Robot cuiseur Moulinex — Test",
+            "old_price": "199,99", "price": "89,99", "discount": 55,
+            "affiliate_url": f"https://www.amazon.fr/dp/B000TEST00?tag={AFFILIATE_TAG}",
+            "amazon_url": "https://www.amazon.fr/dp/B000TEST00",
+            "asin": "B000TEST00", "source_link": "#"}
+    await context.bot.send_message(chat_id=CHANNEL_ID, text=build_caption(fake),
+                                   parse_mode=ParseMode.HTML, reply_markup=build_keyboard(fake))
     await update.message.reply_text("✅ Deal de test publié sur Telegram.")
 
 
 async def test_insta_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if update.effective_user.id != OWNER_ID:
-        return
+    if update.effective_user.id != OWNER_ID: return
     if not IG_USER_ID or not IG_ACCESS_TOKEN:
-        await update.message.reply_text("❌ IG_USER_ID ou IG_ACCESS_TOKEN manquant.")
-        return
+        await update.message.reply_text("❌ IG_USER_ID ou IG_ACCESS_TOKEN manquant."); return
     await update.message.reply_text("📸 Test Instagram en cours...")
     test_image = "https://images.unsplash.com/photo-1505740420928-5e560c06d30e?w=800"
-    fake_deal = {
-        "id": f"igtest-{datetime.now().timestamp()}",
-        "title": "Test FlashDeal — Casque Bluetooth",
-        "price": "49,99",
-        "old_price": "99,99",
-        "discount": 50,
-        "affiliate_url": "https://www.amazon.fr",
-    }
+    fake_deal = {"id": f"igtest-{datetime.now().timestamp()}", "title": "Test FlashDeal — Casque Bluetooth",
+                 "price": "49,99", "old_price": "99,99", "discount": 50, "affiliate_url": "https://www.amazon.fr"}
     ok = publish_to_instagram(fake_deal, test_image)
-    if ok:
-        await update.message.reply_text("✅ Publié sur Instagram ! Vérifie ton compte.")
-    else:
-        await update.message.reply_text("❌ Échec publication Instagram (voir logs Render).")
+    await update.message.reply_text("✅ Publié sur Instagram ! Vérifie ton compte." if ok else "❌ Échec publication Instagram (voir logs Render).")
 
 
 async def test_fb_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if update.effective_user.id != OWNER_ID:
-        return
+    if update.effective_user.id != OWNER_ID: return
     if not FB_PAGE_ID or not FB_PAGE_TOKEN:
-        await update.message.reply_text("❌ FB_PAGE_ID ou FB_PAGE_TOKEN manquant.")
-        return
+        await update.message.reply_text("❌ FB_PAGE_ID ou FB_PAGE_TOKEN manquant."); return
     await update.message.reply_text("📘 Test Facebook en cours...")
     test_image = "https://images.unsplash.com/photo-1505740420928-5e560c06d30e?w=800"
-    fake_deal = {
-        "id": f"fbtest-{datetime.now().timestamp()}",
-        "title": "Test FlashDeal — Casque Bluetooth",
-        "price": "49,99",
-        "old_price": "99,99",
-        "discount": 50,
-        "affiliate_url": "https://www.amazon.fr",
-    }
+    fake_deal = {"id": f"fbtest-{datetime.now().timestamp()}", "title": "Test FlashDeal — Casque Bluetooth",
+                 "price": "49,99", "old_price": "99,99", "discount": 50, "affiliate_url": "https://www.amazon.fr"}
     ok = publish_to_facebook(fake_deal, test_image)
-    if ok:
-        await update.message.reply_text("✅ Publié sur Facebook ! Vérifie ta Page.")
-    else:
-        await update.message.reply_text("❌ Échec publication Facebook (voir logs Render).")
+    await update.message.reply_text("✅ Publié sur Facebook ! Vérifie ta Page." if ok else "❌ Échec publication Facebook (voir logs Render).")
 
 
 # ---------- CALLBACKS ----------
@@ -1010,195 +841,129 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await query.answer()
     data = query.data
-    if ":" not in data:
-        return
+    if ":" not in data: return
     action, uid = data.split(":", 1)
     pending = db_get_pending_deal(uid)
     if not pending:
-        try:
-            await query.message.delete()
-        except Exception:
-            pass
+        try: await query.message.delete()
+        except Exception: pass
         return
-    deal = pending["deal"]
-    is_urg = pending["is_urgent"]
-
+    deal = pending["deal"]; is_urg = pending["is_urgent"]
     if action == "pub":
         caption = build_caption(deal)
         image = get_amazon_og_image(deal["amazon_url"])
         try:
-            # 1. Telegram
             if image:
-                await context.bot.send_photo(
-                    chat_id=CHANNEL_ID,
-                    photo=image,
-                    caption=caption,
-                    parse_mode=ParseMode.HTML,
-                    reply_markup=build_keyboard(deal),
-                )
+                await context.bot.send_photo(chat_id=CHANNEL_ID, photo=image, caption=caption,
+                                             parse_mode=ParseMode.HTML, reply_markup=build_keyboard(deal))
             else:
-                await context.bot.send_message(
-                    chat_id=CHANNEL_ID,
-                    text=caption,
-                    parse_mode=ParseMode.HTML,
-                    reply_markup=build_keyboard(deal),
-                )
-
-            # 2. Instagram
+                await context.bot.send_message(chat_id=CHANNEL_ID, text=caption,
+                                               parse_mode=ParseMode.HTML, reply_markup=build_keyboard(deal))
             ig_ok = False
             if IG_USER_ID and IG_ACCESS_TOKEN and image:
                 ig_ok = publish_to_instagram(deal, image)
-
-            # 3. Facebook
             fb_ok = False
             if FB_PAGE_ID and FB_PAGE_TOKEN:
                 fb_ok = publish_to_facebook(deal, image)
-
-            # 4. Mini-site
             db_save_published(deal, image)
-
             db_inc_stat(is_urg)
             db_remove_pending(uid)
             PENDING.pop(uid, None)
-
             if not is_urg:
                 s, _ = db_get_today_stats()
                 if s >= QUOTA_MAX_STANDARD:
-                    await context.bot.send_message(
-                        chat_id=MOD_GROUP_ID,
+                    await context.bot.send_message(chat_id=MOD_GROUP_ID,
                         text=f"🎉 <b>Félicitations !</b>\n\nVous avez publié {s} deals aujourd'hui. Quota atteint, reprise demain à 8h.",
-                        parse_mode=ParseMode.HTML,
-                    )
-
-            try:
-                await query.message.delete()
-            except Exception:
-                pass
-
+                        parse_mode=ParseMode.HTML)
+            try: await query.message.delete()
+            except Exception: pass
             msg = "✅ Publié sur Telegram + mini-site"
-            if IG_USER_ID and IG_ACCESS_TOKEN:
-                msg += " + Instagram ✅" if ig_ok else " (Instagram ❌)"
-            if FB_PAGE_ID and FB_PAGE_TOKEN:
-                msg += " + Facebook ✅" if fb_ok else " (Facebook ❌)"
+            if IG_USER_ID and IG_ACCESS_TOKEN: msg += " + Instagram ✅" if ig_ok else " (Instagram ❌)"
+            if FB_PAGE_ID and FB_PAGE_TOKEN: msg += " + Facebook ✅" if fb_ok else " (Facebook ❌)"
             await context.bot.send_message(chat_id=MOD_GROUP_ID, text=msg)
         except Exception as e:
             await query.message.reply_text(f"❌ Erreur : {e}")
-
     elif action == "rej":
-        db_remove_pending(uid)
-        PENDING.pop(uid, None)
-        try:
-            await query.message.delete()
-        except Exception:
-            pass
+        db_remove_pending(uid); PENDING.pop(uid, None)
+        try: await query.message.delete()
+        except Exception: pass
 
 
 # ---------- JOBS ----------
 async def auto_scan_job(context: ContextTypes.DEFAULT_TYPE):
     print("⏰ AUTO-SCAN démarré", flush=True)
     try:
-        if datetime.now().hour == 8:
-            await flush_night_deals(context)
+        if datetime.now().hour == 8: await flush_night_deals(context)
         deals = parse_all_feeds()
         print(f"→ {len(deals)} deal(s) niche trouvé(s) sur {len(RSS_URLS)} flux", flush=True)
-        for deal in deals[:10]:
-            await send_deal_to_moderation(context, deal)
+        for deal in deals[:10]: await send_deal_to_moderation(context, deal)
     except Exception as e:
         print(f"❌ auto-scan : {e}", flush=True)
 
 
 async def flush_night_deals(context: ContextTypes.DEFAULT_TYPE):
     conn = db_connect()
-    if not conn:
-        return
+    if not conn: return
     try:
         with conn.cursor() as cur:
             cur.execute("SELECT uid, deal_data FROM pending_deals WHERE uid LIKE 'night-%'")
             rows = cur.fetchall()
         for uid, deal_data in rows:
             deal = deal_data if isinstance(deal_data, dict) else json.loads(deal_data)
-            keyboard = InlineKeyboardMarkup([
-                [
-                    InlineKeyboardButton("✅ Publier", callback_data=f"pub:{uid}"),
-                    InlineKeyboardButton("❌ Rejeter", callback_data=f"rej:{uid}"),
-                ]
-            ])
+            keyboard = InlineKeyboardMarkup([[
+                InlineKeyboardButton("✅ Publier", callback_data=f"pub:{uid}"),
+                InlineKeyboardButton("❌ Rejeter", callback_data=f"rej:{uid}"),
+            ]])
             caption = "⚡ <b>DEAL URGENT (nuit)</b>\n\n" + build_caption(deal)
             image = get_amazon_og_image(deal["amazon_url"])
             try:
                 if image:
-                    msg = await context.bot.send_photo(
-                        chat_id=MOD_GROUP_ID,
-                        photo=image,
-                        caption=caption,
-                        parse_mode=ParseMode.HTML,
-                        reply_markup=keyboard,
-                    )
+                    msg = await context.bot.send_photo(chat_id=MOD_GROUP_ID, photo=image, caption=caption,
+                                                       parse_mode=ParseMode.HTML, reply_markup=keyboard)
                 else:
-                    msg = await context.bot.send_message(
-                        chat_id=MOD_GROUP_ID,
-                        text=caption,
-                        parse_mode=ParseMode.HTML,
-                        reply_markup=keyboard,
-                    )
+                    msg = await context.bot.send_message(chat_id=MOD_GROUP_ID, text=caption,
+                                                         parse_mode=ParseMode.HTML, reply_markup=keyboard)
                 db_update_pending_msg(uid, msg.message_id)
-            except Exception as e:
-                print(f"⚠️ flush night : {e}", flush=True)
-    finally:
-        conn.close()
+            except Exception as e: print(f"⚠️ flush night : {e}", flush=True)
+    finally: conn.close()
 
 
 async def expire_job(context: ContextTypes.DEFAULT_TYPE):
     expired = db_get_expired_pending()
     for item in expired:
-        uid = item["uid"]
-        msg_id = item["message_id"]
+        uid = item["uid"]; msg_id = item["message_id"]
         if msg_id:
             try:
-                await context.bot.edit_message_caption(
-                    chat_id=MOD_GROUP_ID,
-                    message_id=msg_id,
-                    caption="⏰ <b>Deal expiré</b> (plus de 4h sans validation)",
-                    parse_mode=ParseMode.HTML,
-                )
-            except Exception:
-                pass
-        db_remove_pending(uid)
-        PENDING.pop(uid, None)
-    if expired:
-        print(f"⏰ {len(expired)} deal(s) expiré(s)", flush=True)
+                await context.bot.edit_message_caption(chat_id=MOD_GROUP_ID, message_id=msg_id,
+                    caption="⏰ <b>Deal expiré</b> (plus de 4h sans validation)", parse_mode=ParseMode.HTML)
+            except Exception: pass
+        db_remove_pending(uid); PENDING.pop(uid, None)
+    if expired: print(f"⏰ {len(expired)} deal(s) expiré(s)", flush=True)
 
 
 async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
     s, _ = db_get_today_stats()
     if s < QUOTA_MIN_STANDARD:
         remaining = QUOTA_MIN_STANDARD - s
-        await context.bot.send_message(
-            chat_id=MOD_GROUP_ID,
+        await context.bot.send_message(chat_id=MOD_GROUP_ID,
             text=f"⚠️ <b>Rappel</b>\n\nSeulement {s} deal(s) publié(s) aujourd'hui. Objectif : {QUOTA_MIN_STANDARD}. Il manque {remaining} deal(s).",
-            parse_mode=ParseMode.HTML,
-        )
+            parse_mode=ParseMode.HTML)
         deals = parse_all_feeds()
-        for deal in deals[:3]:
-            await send_deal_to_moderation(context, deal)
+        for deal in deals[:3]: await send_deal_to_moderation(context, deal)
 
 
 # ---------- MAIN ----------
 def main():
     threading.Thread(target=run_health_server, daemon=True).start()
     print("🤖 FlashDeal bot en écoute...", flush=True)
-
     db_init()
-
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_ok = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     print(f"📸 Instagram : {ig_ok}", flush=True)
     print(f"📘 Facebook : {fb_ok}", flush=True)
     print(f"📡 {len(RSS_URLS)} flux RSS configurés", flush=True)
-
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
-
     app = ApplicationBuilder().token(TOKEN).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("help", help_cmd))
@@ -1208,22 +973,14 @@ def main():
     app.add_handler(CommandHandler("test_fb", test_fb_cmd))
     app.add_handler(CommandHandler("cancel", cancel_cmd))
     app.add_handler(CallbackQueryHandler(on_callback))
-
     if app.job_queue:
         app.job_queue.run_repeating(auto_scan_job, interval=SCAN_INTERVAL, first=10)
         app.job_queue.run_repeating(expire_job, interval=900, first=60)
-        app.job_queue.run_daily(
-            reminder_job,
-            time=datetime.now().replace(hour=REMINDER_HOUR, minute=0, second=0, microsecond=0).time(),
-        )
-        app.job_queue.run_daily(
-            flush_night_deals,
-            time=datetime.now().replace(hour=8, minute=0, second=0, microsecond=0).time(),
-        )
+        app.job_queue.run_daily(reminder_job, time=datetime.now().replace(hour=REMINDER_HOUR, minute=0, second=0, microsecond=0).time())
+        app.job_queue.run_daily(flush_night_deals, time=datetime.now().replace(hour=8, minute=0, second=0, microsecond=0).time())
         print("⏰ Jobs programmés", flush=True)
     else:
         print("⚠️ job_queue indisponible", flush=True)
-
     app.run_polling()
 
 
