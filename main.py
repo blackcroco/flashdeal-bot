@@ -36,8 +36,11 @@ DATABASE_URL  = os.getenv("DATABASE_URL")
 IG_USER_ID    = os.getenv("IG_USER_ID", "")
 IG_ACCESS_TOKEN = os.getenv("IG_ACCESS_TOKEN", "")
 IG_GRAPH_URL  = "https://graph.instagram.com/v21.0"
+FB_PAGE_ID    = os.getenv("FB_PAGE_ID", "")
+FB_PAGE_TOKEN = os.getenv("FB_PAGE_TOKEN", "")
+FB_GRAPH_URL  = "https://graph.facebook.com/v21.0"
 
-# ---------- SOURCES RSS (multi-flux) ----------
+# ---------- SOURCES RSS ----------
 RSS_URLS = [
     os.getenv("RSS_URL", "https://www.dealabs.com/rss/nouveaux"),
     "https://www.dealabs.com/rss/maison",
@@ -371,7 +374,6 @@ def db_get_published(limit: int = 50) -> list[dict]:
 def get_hashtags(title: str) -> str:
     title_lower = title.lower()
     hashtags = ["#bonplan", "#amazon", "#dealdujour", "#flashdeal", "#promo", "#bonsplans"]
-    
     if any(w in title_lower for w in ["cuisine", "casserole", "poêle", "robot", "cafetière", "ustensile", "vaisselle"]):
         hashtags += ["#cuisine", "#cuisson", "#ustensiles", "#cuisinemaison"]
     if any(w in title_lower for w in ["maison", "déco", "lampe", "tapis", "rideau", "meuble", "literie", "canapé"]):
@@ -382,18 +384,10 @@ def get_hashtags(title: str) -> str:
         hashtags += ["#electromenager", "#electro"]
     if any(w in title_lower for w in ["jardin", "outil", "barbecue", "piscine", "tondeuse"]):
         hashtags += ["#jardin", "#jardinage", "#bricolage"]
-    
     return " ".join(hashtags[:15])
 
 
-def publish_to_instagram(deal: dict, image_url: str | None) -> bool:
-    if not IG_USER_ID or not IG_ACCESS_TOKEN:
-        print("⚠️ Instagram non configuré", flush=True)
-        return False
-    if not image_url:
-        print("⚠️ Pas d'image pour Instagram", flush=True)
-        return False
-
+def build_social_caption(deal: dict) -> str:
     title = deal["title"][:200]
     lines = [f"🔥 {title}", ""]
     if deal.get("old_price"):
@@ -406,8 +400,17 @@ def publish_to_instagram(deal: dict, image_url: str | None) -> bool:
     lines.append("🔗 Lien en bio pour en profiter !")
     lines.append("")
     lines.append(get_hashtags(title))
-    caption = "\n".join(lines)
+    return "\n".join(lines)
 
+
+def publish_to_instagram(deal: dict, image_url: str | None) -> bool:
+    if not IG_USER_ID or not IG_ACCESS_TOKEN:
+        print("⚠️ Instagram non configuré", flush=True)
+        return False
+    if not image_url:
+        print("⚠️ Pas d'image pour Instagram", flush=True)
+        return False
+    caption = build_social_caption(deal)
     try:
         r1 = requests.post(
             f"{IG_GRAPH_URL}/{IG_USER_ID}/media",
@@ -440,6 +443,43 @@ def publish_to_instagram(deal: dict, image_url: str | None) -> bool:
         return False
     except Exception as e:
         print(f"⚠️ Exception Instagram : {e}", flush=True)
+        return False
+
+
+# ---------- FACEBOOK ----------
+def publish_to_facebook(deal: dict, image_url: str | None) -> bool:
+    if not FB_PAGE_ID or not FB_PAGE_TOKEN:
+        print("⚠️ Facebook non configuré", flush=True)
+        return False
+    caption = build_social_caption(deal)
+    try:
+        if image_url:
+            r = requests.post(
+                f"{FB_GRAPH_URL}/{FB_PAGE_ID}/photos",
+                data={
+                    "url": image_url,
+                    "caption": caption,
+                    "access_token": FB_PAGE_TOKEN,
+                },
+                timeout=20,
+            )
+        else:
+            r = requests.post(
+                f"{FB_GRAPH_URL}/{FB_PAGE_ID}/feed",
+                data={
+                    "message": caption,
+                    "access_token": FB_PAGE_TOKEN,
+                },
+                timeout=20,
+            )
+        data = r.json()
+        if "id" in data:
+            print(f"✅ Publié sur Facebook : {data['id']}", flush=True)
+            return True
+        print(f"⚠️ Erreur publish FB : {data}", flush=True)
+        return False
+    except Exception as e:
+        print(f"⚠️ Exception Facebook : {e}", flush=True)
         return False
 
 
@@ -487,7 +527,6 @@ class HealthHandler(BaseHTTPRequestHandler):
                         date_str = d["published_at"].strftime("%d/%m %H:%M")
                     except Exception:
                         date_str = ""
-                
                 price_block = ""
                 if old_price:
                     price_block += f'<span class="old-price">{old_price} €</span> '
@@ -588,7 +627,6 @@ class HealthHandler(BaseHTTPRequestHandler):
         {deals_html}
     </div>
     <footer>
-        <p>📩 Contact : flashdealfrofficiel@gmail.com</p>
         <p>Rejoins notre canal <a href="https://t.me/FlashDealFr">Telegram</a></p>
     </footer>
 </body>
@@ -731,7 +769,6 @@ def build_keyboard(deal: dict) -> InlineKeyboardMarkup:
 
 
 def parse_feed(url: str) -> list[dict]:
-    """Scanne UN flux RSS et retourne les deals qui matchent la niche."""
     feed = feedparser.parse(url)
     deals = []
     for entry in feed.entries:
@@ -741,13 +778,11 @@ def parse_feed(url: str) -> list[dict]:
         deal_id = entry.get("id") or entry.get("link", "")
         if db_is_seen(deal_id):
             continue
-
         old_p, new_p = extract_prices_from_text(
             f"{entry.get('title','')} {entry.get('summary','')}"
         )
         if not new_p:
             old_p, new_p = scrape_dealabs_prices(entry.get("link", ""))
-
         discount = None
         if old_p and new_p:
             try:
@@ -757,7 +792,6 @@ def parse_feed(url: str) -> list[dict]:
                     discount = round((1 - n / o) * 100)
             except ValueError:
                 pass
-
         deal = {
             "id": deal_id,
             "title": entry.get("title", "Deal Amazon"),
@@ -775,7 +809,6 @@ def parse_feed(url: str) -> list[dict]:
 
 
 def parse_all_feeds() -> list[dict]:
-    """Scanne TOUS les flux RSS et retourne les deals uniques."""
     all_deals = []
     seen_ids = set()
     for url in RSS_URLS:
@@ -795,26 +828,21 @@ def parse_all_feeds() -> list[dict]:
 async def send_deal_to_moderation(context: ContextTypes.DEFAULT_TYPE, deal: dict):
     urgent = is_urgent(deal)
     standard_count, _ = db_get_today_stats()
-
     if not urgent and standard_count >= QUOTA_MAX_STANDARD:
         print(f"⏸️ Quota standard atteint", flush=True)
         return
-
     if not urgent and not in_slot():
         print(f"⏸️ Hors créneau", flush=True)
         return
-
     if urgent and is_night():
         uid = f"night-{deal['id'][-8:]}"
         db_mark_seen(deal["id"])
         db_save_pending(uid, deal, True)
         print(f"🌙 Deal urgent stocké pour 8h", flush=True)
         return
-
     db_mark_seen(deal["id"])
     uid = f"{'u' if urgent else 's'}-{deal['id'][-8:]}"
     db_save_pending(uid, deal, urgent)
-
     keyboard = InlineKeyboardMarkup([
         [
             InlineKeyboardButton("✅ Publier", callback_data=f"pub:{uid}"),
@@ -824,7 +852,6 @@ async def send_deal_to_moderation(context: ContextTypes.DEFAULT_TYPE, deal: dict
     prefix = "⚡ <b>DEAL URGENT</b>\n\n" if urgent else "🆕 <b>Deal en attente</b>\n\n"
     caption = prefix + build_caption(deal)
     image = get_amazon_og_image(deal["amazon_url"])
-
     try:
         if image:
             msg = await context.bot.send_photo(
@@ -850,15 +877,18 @@ async def send_deal_to_moderation(context: ContextTypes.DEFAULT_TYPE, deal: dict
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     s, u = db_get_today_stats()
     ig_status = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
+    fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     await update.message.reply_text(
         f"✅ <b>FlashDeal</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"📸 Instagram : {ig_status}\n"
+        f"📘 Facebook : {fb_status}\n"
         f"📡 Sources : {len(RSS_URLS)} flux\n\n"
         f"/scan — scanner maintenant\n"
         f"/test — deal factice\n"
         f"/test_insta — test publication Instagram\n"
+        f"/test_fb — test publication Facebook\n"
         f"/cancel — vider la file\n"
         f"/help — aide",
         parse_mode=ParseMode.HTML,
@@ -868,16 +898,17 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         "📖 <b>Commandes</b>\n\n"
-        "/scan — scanne le flux RSS\n"
+        "/scan — scanne tous les flux RSS\n"
         "/test — deal factice sur le canal\n"
-        "/test_insta — teste la publication Instagram\n"
+        "/test_insta — teste Instagram\n"
+        "/test_fb — teste Facebook\n"
         "/cancel — vide la file d'attente\n\n"
         "🤖 <b>Auto</b> :\n"
         "• Urgents → immédiat (nuit : 8h)\n"
         "• Standards → créneaux 8-10h, 12-14h, 18-20h\n"
         "• Max 5 standards/jour\n"
         "• Validité 4h\n"
-        "• Publication Telegram + Instagram au clic ✅",
+        "• Publication Telegram + Instagram + Facebook + mini-site au clic ✅",
         parse_mode=ParseMode.HTML,
     )
 
@@ -951,16 +982,37 @@ async def test_insta_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("❌ Échec publication Instagram (voir logs Render).")
 
 
+async def test_fb_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != OWNER_ID:
+        return
+    if not FB_PAGE_ID or not FB_PAGE_TOKEN:
+        await update.message.reply_text("❌ FB_PAGE_ID ou FB_PAGE_TOKEN manquant.")
+        return
+    await update.message.reply_text("📘 Test Facebook en cours...")
+    test_image = "https://images.unsplash.com/photo-1505740420928-5e560c06d30e?w=800"
+    fake_deal = {
+        "id": f"fbtest-{datetime.now().timestamp()}",
+        "title": "Test FlashDeal — Casque Bluetooth",
+        "price": "49,99",
+        "old_price": "99,99",
+        "discount": 50,
+        "affiliate_url": "https://www.amazon.fr",
+    }
+    ok = publish_to_facebook(fake_deal, test_image)
+    if ok:
+        await update.message.reply_text("✅ Publié sur Facebook ! Vérifie ta Page.")
+    else:
+        await update.message.reply_text("❌ Échec publication Facebook (voir logs Render).")
+
+
 # ---------- CALLBACKS ----------
 async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await query.answer()
-
     data = query.data
     if ":" not in data:
         return
     action, uid = data.split(":", 1)
-
     pending = db_get_pending_deal(uid)
     if not pending:
         try:
@@ -968,7 +1020,6 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         except Exception:
             pass
         return
-
     deal = pending["deal"]
     is_urg = pending["is_urgent"]
 
@@ -976,6 +1027,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         caption = build_caption(deal)
         image = get_amazon_og_image(deal["amazon_url"])
         try:
+            # 1. Telegram
             if image:
                 await context.bot.send_photo(
                     chat_id=CHANNEL_ID,
@@ -992,10 +1044,17 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     reply_markup=build_keyboard(deal),
                 )
 
+            # 2. Instagram
             ig_ok = False
             if IG_USER_ID and IG_ACCESS_TOKEN and image:
                 ig_ok = publish_to_instagram(deal, image)
 
+            # 3. Facebook
+            fb_ok = False
+            if FB_PAGE_ID and FB_PAGE_TOKEN:
+                fb_ok = publish_to_facebook(deal, image)
+
+            # 4. Mini-site
             db_save_published(deal, image)
 
             db_inc_stat(is_urg)
@@ -1016,13 +1075,12 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             except Exception:
                 pass
 
-            msg = "✅ Publié sur Telegram"
+            msg = "✅ Publié sur Telegram + mini-site"
             if IG_USER_ID and IG_ACCESS_TOKEN:
                 msg += " + Instagram ✅" if ig_ok else " (Instagram ❌)"
-            await context.bot.send_message(
-                chat_id=MOD_GROUP_ID,
-                text=msg,
-            )
+            if FB_PAGE_ID and FB_PAGE_TOKEN:
+                msg += " + Facebook ✅" if fb_ok else " (Facebook ❌)"
+            await context.bot.send_message(chat_id=MOD_GROUP_ID, text=msg)
         except Exception as e:
             await query.message.reply_text(f"❌ Erreur : {e}")
 
@@ -1133,7 +1191,9 @@ def main():
     db_init()
 
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
+    fb_ok = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     print(f"📸 Instagram : {ig_ok}", flush=True)
+    print(f"📘 Facebook : {fb_ok}", flush=True)
     print(f"📡 {len(RSS_URLS)} flux RSS configurés", flush=True)
 
     loop = asyncio.new_event_loop()
@@ -1145,6 +1205,7 @@ def main():
     app.add_handler(CommandHandler("scan", scan_cmd))
     app.add_handler(CommandHandler("test", test_cmd))
     app.add_handler(CommandHandler("test_insta", test_insta_cmd))
+    app.add_handler(CommandHandler("test_fb", test_fb_cmd))
     app.add_handler(CommandHandler("cancel", cancel_cmd))
     app.add_handler(CallbackQueryHandler(on_callback))
 
