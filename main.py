@@ -6,6 +6,7 @@ import warnings
 import asyncio
 import threading
 from datetime import datetime, timedelta, date
+from zoneinfo import ZoneInfo
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import feedparser
@@ -26,6 +27,8 @@ from telegram.ext import (
 )
 
 warnings.filterwarnings("ignore", category=UserWarning, module="bs4")
+
+PARIS_TZ = ZoneInfo("Europe/Paris")
 
 # ---------- CONFIG ----------
 TOKEN         = os.getenv("BOT_TOKEN")
@@ -90,6 +93,12 @@ REMINDER_HOUR = 16
 
 PENDING: dict[str, dict] = {}
 
+# ---------- HELPERS TIMEZONE ----------
+def paris_now() -> datetime:
+    return datetime.now(PARIS_TZ)
+
+def paris_today() -> date:
+    return datetime.now(PARIS_TZ).date()
 
 # ---------- NEON ----------
 def db_connect():
@@ -101,7 +110,6 @@ def db_connect():
     except Exception as e:
         print(f"⚠️ Erreur connexion Neon : {e}", flush=True)
         return None
-
 
 def db_init():
     conn = db_connect()
@@ -143,7 +151,6 @@ def db_init():
     finally:
         conn.close()
 
-
 def db_is_seen(deal_id: str) -> bool:
     conn = db_connect()
     if not conn: return False
@@ -153,7 +160,6 @@ def db_is_seen(deal_id: str) -> bool:
             return cur.fetchone() is not None
     except Exception: return False
     finally: conn.close()
-
 
 def db_mark_seen(deal_id: str):
     conn = db_connect()
@@ -165,18 +171,16 @@ def db_mark_seen(deal_id: str):
     except Exception: pass
     finally: conn.close()
 
-
 def db_get_today_stats() -> tuple[int, int]:
     conn = db_connect()
     if not conn: return 0, 0
     try:
         with conn.cursor() as cur:
-            cur.execute("SELECT standard_count, urgent_count FROM daily_stats WHERE date = %s", (date.today(),))
+            cur.execute("SELECT standard_count, urgent_count FROM daily_stats WHERE date = %s", (paris_today(),))
             row = cur.fetchone()
             return (row[0], row[1]) if row else (0, 0)
     except Exception: return 0, 0
     finally: conn.close()
-
 
 def db_inc_stat(is_urgent: bool):
     conn = db_connect()
@@ -188,12 +192,11 @@ def db_inc_stat(is_urgent: bool):
                 "ON CONFLICT (date) DO UPDATE SET "
                 "standard_count = daily_stats.standard_count + %s, "
                 "urgent_count = daily_stats.urgent_count + %s",
-                (date.today(), 0 if is_urgent else 1, 1 if is_urgent else 0,
+                (paris_today(), 0 if is_urgent else 1, 1 if is_urgent else 0,
                  0 if is_urgent else 1, 1 if is_urgent else 0),)
         conn.commit()
     except Exception: pass
     finally: conn.close()
-
 
 def db_save_pending(uid: str, deal: dict, is_urgent: bool):
     conn = db_connect()
@@ -206,7 +209,6 @@ def db_save_pending(uid: str, deal: dict, is_urgent: bool):
     except Exception: pass
     finally: conn.close()
 
-
 def db_update_pending_msg(uid: str, message_id: int):
     conn = db_connect()
     if not conn: return
@@ -216,7 +218,6 @@ def db_update_pending_msg(uid: str, message_id: int):
         conn.commit()
     except Exception: pass
     finally: conn.close()
-
 
 def db_remove_pending(uid: str):
     conn = db_connect()
@@ -228,20 +229,18 @@ def db_remove_pending(uid: str):
     except Exception: pass
     finally: conn.close()
 
-
 def db_get_expired_pending() -> list[dict]:
     conn = db_connect()
     if not conn: return []
     try:
         with conn.cursor() as cur:
-            cutoff = datetime.now() - timedelta(hours=VALIDITY_HOURS)
+            cutoff = paris_now() - timedelta(hours=VALIDITY_HOURS)
             cur.execute("SELECT uid, message_id FROM pending_deals WHERE created_at < %s", (cutoff,))
             return [{"uid": r[0], "message_id": r[1]} for r in cur.fetchall()]
     except Exception as e:
         print(f"⚠️ db_get_expired : {e}", flush=True)
         return []
     finally: conn.close()
-
 
 def db_get_pending_deal(uid: str) -> dict | None:
     conn = db_connect()
@@ -254,7 +253,6 @@ def db_get_pending_deal(uid: str) -> dict | None:
             return {"deal": row[0], "is_urgent": row[1], "message_id": row[2]}
     except Exception: return None
     finally: conn.close()
-
 
 def db_save_published(deal: dict, image_url: str | None):
     conn = db_connect()
@@ -278,7 +276,6 @@ def db_save_published(deal: dict, image_url: str | None):
     finally:
         conn.close()
 
-
 def db_get_published(limit: int = 50) -> list[dict]:
     conn = db_connect()
     if not conn: return []
@@ -296,7 +293,6 @@ def db_get_published(limit: int = 50) -> list[dict]:
         return []
     finally: conn.close()
 
-
 # ---------- HELPERS PANIER & KEEPA ----------
 def build_cart_url(asin: str, amazon_url: str = "") -> str:
     if not asin:
@@ -307,7 +303,6 @@ def build_cart_url(asin: str, amazon_url: str = "") -> str:
         f"https://www.{domain}/gp/aws/cart/add.html"
         f"?ASIN.1={asin}&Quantity.1=1&tag={AFFILIATE_TAG}"
     )
-
 
 def build_keepa_url(asin: str, amazon_url: str = "") -> str:
     if not asin:
@@ -327,7 +322,6 @@ def build_keepa_url(asin: str, amazon_url: str = "") -> str:
     keepa_code = mapping.get(domain, "1")
     return f"https://keepa.com/#!product/{keepa_code}-{asin}"
 
-
 # ---------- INSTAGRAM ----------
 def get_hashtags(title: str) -> str:
     title_lower = title.lower()
@@ -344,7 +338,6 @@ def get_hashtags(title: str) -> str:
         hashtags += ["#jardin", "#jardinage", "#bricolage"]
     return " ".join(hashtags[:15])
 
-
 def build_social_caption(deal: dict) -> str:
     title = deal["title"][:200]
     lines = [f"🔥 {title}", ""]
@@ -359,7 +352,6 @@ def build_social_caption(deal: dict) -> str:
     lines.append("")
     lines.append(get_hashtags(title))
     return "\n".join(lines)
-
 
 def publish_to_instagram(deal: dict, image_url: str | None) -> bool:
     if not IG_USER_ID or not IG_ACCESS_TOKEN:
@@ -393,7 +385,6 @@ def publish_to_instagram(deal: dict, image_url: str | None) -> bool:
         print(f"⚠️ Exception Instagram : {e}", flush=True)
         return False
 
-
 # ---------- FACEBOOK ----------
 def publish_to_facebook(deal: dict, image_url: str | None) -> bool:
     if not FB_PAGE_ID or not FB_PAGE_TOKEN:
@@ -424,7 +415,6 @@ def publish_to_facebook(deal: dict, image_url: str | None) -> bool:
     except Exception as e:
         print(f"⚠️ Exception Facebook : {e}", flush=True)
         return False
-
 
 # ---------- SERVEUR HTTP ----------
 class HealthHandler(BaseHTTPRequestHandler):
@@ -652,11 +642,9 @@ class HealthHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(page.encode("utf-8"))
 
-
 def run_health_server():
     server = HTTPServer(("0.0.0.0", PORT), HealthHandler)
     server.serve_forever()
-
 
 # ---------- HELPERS AMAZON ----------
 def add_affiliate_tag(url: str) -> str:
@@ -665,7 +653,6 @@ def add_affiliate_tag(url: str) -> str:
     url = re.sub(r"([?&])tag=[^&]*", r"\1", url).rstrip("?&")
     sep = "&" if "?" in url else "?"
     return f"{url}{sep}tag={AFFILIATE_TAG}"
-
 
 def extract_asin(url: str) -> str:
     if not url:
@@ -681,12 +668,10 @@ def extract_asin(url: str) -> str:
             return m.group(1)
     return ""
 
-
 def build_clean_amazon_url(asin: str, domain: str = "fr") -> str:
     if not asin:
         return ""
     return f"https://www.amazon.{domain}/dp/{asin}?tag={AFFILIATE_TAG}"
-
 
 def get_merchant_from_entry(entry) -> str:
     try:
@@ -705,7 +690,6 @@ def get_merchant_from_entry(entry) -> str:
     except Exception:
         pass
     return ""
-
 
 def extract_amazon_from_text(text: str) -> str | None:
     if not text:
@@ -736,7 +720,6 @@ def extract_amazon_from_text(text: str) -> str | None:
         if candidate.startswith("B") and len(candidate) == 10:
             return f"https://www.amazon.fr/dp/{candidate}"
     return None
-
 
 def extract_amazon_link(entry, scrape_fallback: bool = True, stats: dict | None = None) -> str | None:
     link = entry.get("link", "") or ""
@@ -776,7 +759,6 @@ def extract_amazon_link(entry, scrape_fallback: bool = True, stats: dict | None 
 
     return None
 
-
 def extract_prices_from_text(text: str) -> tuple[str | None, str | None]:
     if not text:
         return None, None
@@ -804,7 +786,6 @@ def extract_prices_from_text(text: str) -> tuple[str | None, str | None]:
         return None, prices[0]
     return None, None
 
-
 def scrape_dealabs_prices(url: str) -> tuple[str | None, str | None]:
     if "dealabs.com" not in url: return None, None
     try:
@@ -819,7 +800,6 @@ def scrape_dealabs_prices(url: str) -> tuple[str | None, str | None]:
         return extract_prices_from_text(text)
     except Exception: return None, None
 
-
 def get_amazon_og_image(amazon_url: str) -> str | None:
     try:
         r = requests.get(amazon_url, timeout=10, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
@@ -829,7 +809,6 @@ def get_amazon_og_image(amazon_url: str) -> str | None:
         if og and og.get("content"): return og["content"]
     except Exception: return None
     return None
-
 
 def get_entry_image(entry) -> str | None:
     for content in [(entry.get("summary", "") or ""), (entry.get("description", "") or "")]:
@@ -841,7 +820,6 @@ def get_entry_image(entry) -> str | None:
             return m.group(1)
     return None
 
-
 def matches_niche(deal: dict) -> bool:
     text = (
         (deal.get("title", "") or "") + " " +
@@ -850,25 +828,21 @@ def matches_niche(deal: dict) -> bool:
     ).lower()
     return any(kw in text for kw in NICHE_KEYWORDS)
 
-
 def is_urgent(deal: dict) -> bool:
     title = deal.get("title", "").lower()
     if any(kw in title for kw in URGENT_KEYWORDS): return True
     if deal.get("discount") and deal["discount"] >= 50: return True
     return False
 
-
 def in_slot() -> bool:
-    h = datetime.now().hour
+    h = paris_now().hour
     return (SLOT_MORNING[0] <= h < SLOT_MORNING[1]) or \
            (SLOT_NOON[0] <= h < SLOT_NOON[1]) or \
            (SLOT_EVENING[0] <= h < SLOT_EVENING[1])
 
-
 def is_night() -> bool:
-    h = datetime.now().hour
+    h = paris_now().hour
     return h >= NIGHT_START or h < NIGHT_END
-
 
 def build_caption(deal: dict) -> str:
     title = html.escape(deal["title"][:200])
@@ -879,7 +853,6 @@ def build_caption(deal: dict) -> str:
     if deal.get("price") or deal.get("old_price"): lines.append("")
     lines.append(f"🔗 <a href='{deal['affiliate_url']}'>Voir sur Amazon</a>")
     return "\n".join(lines)
-
 
 def build_keyboard(deal: dict) -> InlineKeyboardMarkup:
     buttons = [[InlineKeyboardButton("👀 Voir le deal", url=deal["affiliate_url"])]]
@@ -893,7 +866,6 @@ def build_keyboard(deal: dict) -> InlineKeyboardMarkup:
     if row2:
         buttons.append(row2)
     return InlineKeyboardMarkup(buttons)
-
 
 def parse_feed(url: str, stats: dict | None = None) -> list[dict]:
     feed = feedparser.parse(url)
@@ -966,7 +938,6 @@ def parse_feed(url: str, stats: dict | None = None) -> list[dict]:
                 stats["not_niche"] += 1
     return deals
 
-
 def parse_all_feeds(stats: dict | None = None) -> list[dict]:
     all_deals = []
     seen_ids = set()
@@ -981,7 +952,6 @@ def parse_all_feeds(stats: dict | None = None) -> list[dict]:
         except Exception as e:
             print(f"⚠️ Erreur flux {url} : {e}", flush=True)
     return all_deals
-
 
 # ---------- ENVOI DEALS ----------
 async def send_deal_to_moderation(context: ContextTypes.DEFAULT_TYPE, deal: dict):
@@ -1016,14 +986,13 @@ async def send_deal_to_moderation(context: ContextTypes.DEFAULT_TYPE, deal: dict
     except Exception as e:
         print(f"⚠️ envoi deal : {e}", flush=True)
 
-
 # ---------- COMMANDES ----------
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     s, u = db_get_today_stats()
     ig_status = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v0.9.4</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v0.9.5</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"📸 Instagram : {ig_status}\n"
@@ -1034,7 +1003,6 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"/cancel — vider la file\n"
         f"/help — aide",
         parse_mode=ParseMode.HTML)
-
 
 async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
@@ -1048,12 +1016,10 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "• Publication Telegram + Instagram + Facebook + mini-site au clic ✅",
         parse_mode=ParseMode.HTML)
 
-
 async def cancel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != OWNER_ID: return
     PENDING.clear()
     await update.message.reply_text("🗑️ File vidée.")
-
 
 async def scan_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != OWNER_ID:
@@ -1081,7 +1047,6 @@ async def scan_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         f"✅ {sent} deal(s) envoyé(s) en modération.\n\n{diagnostic}",
         parse_mode=ParseMode.HTML)
-
 
 async def test_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != OWNER_ID: return
@@ -1124,7 +1089,6 @@ async def test_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"📸 Instagram : {'✅' if ig_ok else '❌'}"
     )
     await update.message.reply_text(report, parse_mode=ParseMode.HTML)
-
 
 # ---------- CALLBACKS ----------
 async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1178,18 +1142,16 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         try: await query.message.delete()
         except Exception: pass
 
-
 # ---------- JOBS ----------
 async def auto_scan_job(context: ContextTypes.DEFAULT_TYPE):
     print("⏰ AUTO-SCAN démarré", flush=True)
     try:
-        if datetime.now().hour == 8: await flush_night_deals(context)
+        if paris_now().hour == 8: await flush_night_deals(context)
         deals = parse_all_feeds()
         print(f"→ {len(deals)} deal(s) niche trouvé(s) sur {len(RSS_URLS)} flux", flush=True)
         for deal in deals[:10]: await send_deal_to_moderation(context, deal)
     except Exception as e:
         print(f"❌ auto-scan : {e}", flush=True)
-
 
 async def flush_night_deals(context: ContextTypes.DEFAULT_TYPE):
     conn = db_connect()
@@ -1217,7 +1179,6 @@ async def flush_night_deals(context: ContextTypes.DEFAULT_TYPE):
             except Exception as e: print(f"⚠️ flush night : {e}", flush=True)
     finally: conn.close()
 
-
 async def expire_job(context: ContextTypes.DEFAULT_TYPE):
     expired = db_get_expired_pending()
     for item in expired:
@@ -1230,7 +1191,6 @@ async def expire_job(context: ContextTypes.DEFAULT_TYPE):
         db_remove_pending(uid); PENDING.pop(uid, None)
     if expired: print(f"⏰ {len(expired)} deal(s) expiré(s)", flush=True)
 
-
 async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
     s, _ = db_get_today_stats()
     if s < QUOTA_MIN_STANDARD:
@@ -1241,11 +1201,10 @@ async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
         deals = parse_all_feeds()
         for deal in deals[:3]: await send_deal_to_moderation(context, deal)
 
-
 # ---------- MAIN ----------
 def main():
     threading.Thread(target=run_health_server, daemon=True).start()
-    print("🤖 FlashDeal v0.9.4 en écoute...", flush=True)
+    print("🤖 FlashDeal v0.9.5 en écoute...", flush=True)
     db_init()
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_ok = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
@@ -1270,7 +1229,6 @@ def main():
     else:
         print("⚠️ job_queue indisponible", flush=True)
     app.run_polling()
-
 
 if __name__ == "__main__":
     main()
