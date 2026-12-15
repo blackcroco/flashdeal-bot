@@ -40,7 +40,6 @@ FB_PAGE_ID    = os.getenv("FB_PAGE_ID", "")
 FB_PAGE_TOKEN = os.getenv("FB_PAGE_TOKEN", "")
 FB_GRAPH_URL  = "https://graph.facebook.com/v21.0"
 
-# Logo (GitHub raw — URL publique)
 LOGO_URL = "https://raw.githubusercontent.com/blackcroco/flashdeal-bot/main/IMG_20261214_113559_632.jpg"
 
 # ---------- SOURCES RSS ----------
@@ -222,7 +221,6 @@ def db_get_expired_pending() -> list[dict]:
     if not conn: return []
     try:
         with conn.cursor() as cur:
-            # Correction : calcul de la date en Python (plus fiable que INTERVAL %s)
             cutoff = datetime.now() - timedelta(hours=VALIDITY_HOURS)
             cur.execute("SELECT uid, message_id FROM pending_deals WHERE created_at < %s", (cutoff,))
             return [{"uid": r[0], "message_id": r[1]} for r in cur.fetchall()]
@@ -287,7 +285,6 @@ def db_get_published(limit: int = 50) -> list[dict]:
 
 # ---------- HELPERS PANIER & KEEPA ----------
 def build_cart_url(asin: str, amazon_url: str = "") -> str:
-    """Génère un lien 'Ajouter au panier' Amazon avec le tag d'affiliation."""
     if not asin:
         return ""
     m = re.search(r"amazon\.([a-z.]+)", amazon_url or "")
@@ -299,7 +296,6 @@ def build_cart_url(asin: str, amazon_url: str = "") -> str:
 
 
 def build_keepa_url(asin: str, amazon_url: str = "") -> str:
-    """Lien Keepa pour l'historique de prix (mapping propre par domaine)."""
     if not asin:
         return ""
     domain = "fr"
@@ -573,20 +569,11 @@ class HealthHandler(BaseHTTPRequestHandler):
         transition: background 0.2s;
         font-size: 0.9em;
     }}
-    .btn-amazon {{
-        background: #ff9900;
-        color: #111;
-    }}
+    .btn-amazon {{ background: #ff9900; color: #111; }}
     .btn-amazon:hover {{ background: #e68a00; }}
-    .btn-cart {{
-        background: #1d1d1f;
-        color: white;
-    }}
+    .btn-cart {{ background: #1d1d1f; color: white; }}
     .btn-cart:hover {{ background: #333; }}
-    .btn-keepa {{
-        background: #2c7be5;
-        color: white;
-    }}
+    .btn-keepa {{ background: #2c7be5; color: white; }}
     .btn-keepa:hover {{ background: #1a5fb4; }}
     .date {{ color: #888; font-size: 0.8em; margin-top: 10px; }}
     .empty {{ text-align: center; padding: 40px 20px; background: white; border-radius: 12px; }}
@@ -628,15 +615,93 @@ def add_affiliate_tag(url: str) -> str:
     return f"{url}{sep}tag={AFFILIATE_TAG}"
 
 
-def extract_amazon_link(entry) -> str | None:
-    link = entry.get("link", "")
-    if "amazon." in link: return link
-    content = entry.get("summary", "") or ""
-    soup = BeautifulSoup(content, "html.parser")
-    for a in soup.find_all("a", href=True):
-        if "amazon." in a["href"]: return a["href"]
-    m = re.search(r"https?://[^\s\"']*amazon\.[^\s\"']*", content)
-    return m.group(0) if m else None
+def _clean_amazon_url(url: str) -> str:
+    """Garde le lien Amazon le plus propre possible (retire les params de tracking)."""
+    if not url:
+        return ""
+    # Extraire la partie amazon.fr/... ou amzn.to/...
+    m = re.search(r"https?://(?:www\.)?(?:amazon\.[a-z.]+|amzn\.to|amzn\.eu|a\.co)/[^\s\"'<>]+", url, re.I)
+    if not m:
+        return ""
+    clean = m.group(0)
+    # Retirer les paramètres de tracking inutiles (ref, ref_, ps, etc.)
+    clean = re.split(r"[?&#]", clean)[0]
+    return clean
+
+
+def _resolve_short_url(url: str) -> str:
+    """Suit les redirections (amzn.to -> amazon.fr/dp/XXXX)."""
+    try:
+        r = requests.head(url, allow_redirects=True, timeout=8,
+                          headers={"User-Agent": "Mozilla/5.0"})
+        return r.url
+    except Exception:
+        return url
+
+
+def extract_amazon_link(entry, scrape_fallback: bool = True, stats: dict | None = None) -> str | None:
+    """
+    Cherche un lien Amazon dans :
+      1. entry.link (direct)
+      2. entry.summary / entry.content / entry.guid
+      3. Si rien : scrape la page Dealabs (entry.link) pour trouver le lien sortant
+    """
+    # 1. Lien direct
+    link = entry.get("link", "") or ""
+    if "amazon." in link.lower() or "amzn." in link.lower():
+        return _clean_amazon_url(link)
+
+    # 2. Contenu / summary / guid
+    candidates = []
+    if hasattr(entry, "content") and entry.content:
+        for c in entry.content:
+            candidates.append(c.get("value", "") or "")
+    candidates.append(entry.get("summary", "") or "")
+    candidates.append(entry.get("description", "") or "")
+    candidates.append(entry.get("guid", "") or "")
+
+    for content in candidates:
+        if not content:
+            continue
+        # Regex large : amazon.fr / amzn.to / amzn.eu / a.co
+        m = re.search(r"https?://[^\s\"'<>]*(?:amazon\.[a-z.]+|amzn\.to|amzn\.eu|a\.co)[^\s\"'<>]*",
+                      content, re.I)
+        if m:
+            return _clean_amazon_url(m.group(0))
+        # Fallback : parser les <a href>
+        try:
+            soup = BeautifulSoup(content, "html.parser")
+            for a in soup.find_all("a", href=True):
+                href = a["href"]
+                if re.search(r"(?:amazon\.[a-z.]+|amzn\.to|amzn\.eu|a\.co)", href, re.I):
+                    return _clean_amazon_url(href)
+        except Exception:
+            pass
+
+    # 3. Fallback : scrape la page Dealabs
+    if scrape_fallback and entry.get("link"):
+        try:
+            r = requests.get(entry["link"], timeout=12,
+                             headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
+            if r.status_code == 200:
+                soup = BeautifulSoup(r.text, "lxml")
+                # Chercher tous les liens contenant amazon
+                for a in soup.find_all("a", href=True):
+                    href = a["href"]
+                    if re.search(r"(?:amazon\.[a-z.]+|amzn\.to|amzn\.eu|a\.co)", href, re.I):
+                        clean = _clean_amazon_url(href)
+                        if clean:
+                            return _resolve_short_url(clean) if ("amzn." in clean or "a.co" in clean) else clean
+                # Fallback regex dans le HTML brut
+                m = re.search(r"https?://[^\s\"'<>]*(?:amazon\.[a-z.]+|amzn\.to|amzn\.eu|a\.co)[^\s\"'<>]*",
+                              r.text, re.I)
+                if m:
+                    clean = _clean_amazon_url(m.group(0))
+                    return _resolve_short_url(clean) if ("amzn." in clean or "a.co" in clean) else clean
+        except Exception as e:
+            print(f"⚠️ Scrape Dealabs {entry.get('link','')[:50]} : {e}", flush=True)
+
+    return None
 
 
 def extract_prices_from_text(text: str) -> tuple[str | None, str | None]:
@@ -729,13 +794,13 @@ def build_keyboard(deal: dict) -> InlineKeyboardMarkup:
 
 
 def parse_feed(url: str, stats: dict | None = None) -> list[dict]:
-    """Parse un flux RSS. Si `stats` est fourni, cumule les compteurs de diagnostic."""
+    """Parse un flux RSS. `stats` cumule les compteurs de diagnostic."""
     feed = feedparser.parse(url)
     deals = []
     for entry in feed.entries:
         if stats is not None:
             stats["total"] += 1
-        amazon_url = extract_amazon_link(entry)
+        amazon_url = extract_amazon_link(entry, scrape_fallback=True, stats=stats)
         if not amazon_url:
             if stats is not None:
                 stats["no_amazon"] += 1
@@ -861,7 +926,7 @@ async def cancel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def scan_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != OWNER_ID:
         await update.message.reply_text("⛔ Réservé au propriétaire."); return
-    await update.message.reply_text("🔎 Scan des flux en cours...")
+    await update.message.reply_text("🔎 Scan des flux en cours (avec scrape Dealabs en fallback, ça peut prendre 1-2 min)...")
     stats = {"total": 0, "no_amazon": 0, "already_seen": 0, "not_niche": 0}
     deals = parse_all_feeds(stats)
     diagnostic = (
