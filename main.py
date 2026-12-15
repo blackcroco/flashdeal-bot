@@ -262,8 +262,7 @@ def db_save_published(deal: dict, image_url: str | None):
         conn.commit()
     except Exception as e:
         print(f"⚠️ db_save_published : {e}", flush=True)
-    finally:
-        conn.close()
+    finally: conn.close()
 
 
 def db_get_published(limit: int = 50) -> list[dict]:
@@ -607,40 +606,101 @@ def run_health_server():
     server.serve_forever()
 
 
-# ---------- HELPERS ----------
+# ---------- HELPERS AMAZON ----------
 def add_affiliate_tag(url: str) -> str:
-    if "amazon." not in url:
+    if "amazon." not in url and "amzn." not in url:
         return url
     url = re.sub(r"([?&])tag=[^&]*", r"\1", url).rstrip("?&")
     sep = "&" if "?" in url else "?"
     return f"{url}{sep}tag={AFFILIATE_TAG}"
 
 
-def _clean_amazon_url(url: str) -> str:
+def extract_asin(url: str) -> str:
+    """Extrait l'ASIN d'une URL Amazon (dp/XXXX, gp/product/XXXX, etc.)"""
     if not url:
         return ""
-    m = re.search(r"https?://(?:www\.)?(?:amazon\.[a-z.]+|amzn\.to|amzn\.eu|a\.co)/[^\s\"'<>]+", url, re.I)
-    if not m:
+    patterns = [
+        r"/(?:dp|gp/product|gp/aw/d)/([A-Z0-9]{10})",
+        r"[?&]asin=([A-Z0-9]{10})",
+        r"/([A-Z0-9]{10})(?:[/?&#]|$)",
+    ]
+    for p in patterns:
+        m = re.search(p, url)
+        if m:
+            return m.group(1)
+    return ""
+
+
+def build_clean_amazon_url(asin: str, domain: str = "fr") -> str:
+    """Construit une URL Amazon propre avec le tag d'affiliation."""
+    if not asin:
         return ""
-    clean = m.group(0)
-    clean = re.split(r"[?&#]", clean)[0]
-    return clean
+    return f"https://www.amazon.{domain}/dp/{asin}?tag={AFFILIATE_TAG}"
 
 
-def _resolve_short_url(url: str) -> str:
+def extract_amazon_from_text(text: str) -> str | None:
+    """
+    Cherche un lien Amazon dans un texte (HTML ou brut).
+    Gère les entités HTML (&amp;), les URLs encodées, les liens courts.
+    Retourne l'URL Amazon propre ou None.
+    """
+    if not text:
+        return None
+
+    # 1. Décoder les entités HTML (&amp; → &, &quot; → ", etc.)
+    decoded = html.unescape(text)
+
+    # 2. Chercher dans le HTML décodé
+    amazon_regex = re.compile(
+        r'https?://(?:www\.)?(?:amazon\.[a-z]{2,3}(?:\.[a-z]{2})?|amzn\.to|amzn\.eu|a\.co)/[^\s"\'<>]+',
+        re.IGNORECASE
+    )
+
+    # 3. Chercher directement dans le texte décodé
+    matches = amazon_regex.findall(decoded)
+    if matches:
+        for url in matches:
+            # Nettoyer l'URL (retirer les paramètres de tracking)
+            clean = url.split("?")[0].split("#")[0]
+            # Vérifier qu'on a bien un ASIN
+            if extract_asin(clean):
+                return clean
+
+    # 4. Chercher dans les <a href> si c'est du HTML
     try:
-        r = requests.head(url, allow_redirects=True, timeout=8,
-                          headers={"User-Agent": "Mozilla/5.0"})
-        return r.url
+        soup = BeautifulSoup(decoded, "html.parser")
+        for a in soup.find_all("a", href=True):
+            href = a["href"]
+            if amazon_regex.search(href):
+                clean = href.split("?")[0].split("#")[0]
+                if extract_asin(clean):
+                    return clean
     except Exception:
-        return url
+        pass
+
+    # 5. Chercher des ASIN directement dans le texte (parfois Dealabs met juste "ASIN: B08XYZ")
+    asin_matches = re.findall(r'\b([A-Z0-9]{10})\b', decoded)
+    for candidate in asin_matches:
+        # Un ASIN Amazon valide commence par B0 ou est alphanumérique
+        if candidate.startswith("B") and len(candidate) == 10:
+            return f"https://www.amazon.fr/dp/{candidate}"
+
+    return None
 
 
 def extract_amazon_link(entry, scrape_fallback: bool = True, stats: dict | None = None) -> str | None:
+    """
+    Cherche un lien Amazon dans une entrée RSS Dealabs.
+    Ordre : link direct → summary/content/guid → scrape page Dealabs
+    """
+    # 1. Lien direct (rare sur Dealabs, mais possible)
     link = entry.get("link", "") or ""
     if "amazon." in link.lower() or "amzn." in link.lower():
-        return _clean_amazon_url(link)
+        clean = link.split("?")[0].split("#")[0]
+        if extract_asin(clean):
+            return clean
 
+    # 2. Summary / content / description / guid
     candidates = []
     if hasattr(entry, "content") and entry.content:
         for c in entry.content:
@@ -652,36 +712,23 @@ def extract_amazon_link(entry, scrape_fallback: bool = True, stats: dict | None 
     for content in candidates:
         if not content:
             continue
-        m = re.search(r"https?://[^\s\"'<>]*(?:amazon\.[a-z.]+|amzn\.to|amzn\.eu|a\.co)[^\s\"'<>]*",
-                      content, re.I)
-        if m:
-            return _clean_amazon_url(m.group(0))
-        try:
-            soup = BeautifulSoup(content, "html.parser")
-            for a in soup.find_all("a", href=True):
-                href = a["href"]
-                if re.search(r"(?:amazon\.[a-z.]+|amzn\.to|amzn\.eu|a\.co)", href, re.I):
-                    return _clean_amazon_url(href)
-        except Exception:
-            pass
+        amazon_url = extract_amazon_from_text(content)
+        if amazon_url:
+            return amazon_url
 
+    # 3. Fallback : scrape la page Dealabs
     if scrape_fallback and entry.get("link"):
         try:
             r = requests.get(entry["link"], timeout=12,
-                             headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
+                             headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"})
             if r.status_code == 200:
-                soup = BeautifulSoup(r.text, "lxml")
-                for a in soup.find_all("a", href=True):
-                    href = a["href"]
-                    if re.search(r"(?:amazon\.[a-z.]+|amzn\.to|amzn\.eu|a\.co)", href, re.I):
-                        clean = _clean_amazon_url(href)
-                        if clean:
-                            return _resolve_short_url(clean) if ("amzn." in clean or "a.co" in clean) else clean
-                m = re.search(r"https?://[^\s\"'<>]*(?:amazon\.[a-z.]+|amzn\.to|amzn\.eu|a\.co)[^\s\"'<>]*",
-                              r.text, re.I)
-                if m:
-                    clean = _clean_amazon_url(m.group(0))
-                    return _resolve_short_url(clean) if ("amzn." in clean or "a.co" in clean) else clean
+                # Détection Cloudflare
+                if "cloudflare" in r.text.lower()[:2000] and "challenge" in r.text.lower()[:2000]:
+                    print(f"⚠️ Cloudflare bloqué sur {entry.get('link','')[:50]}", flush=True)
+                    return None
+                amazon_url = extract_amazon_from_text(r.text)
+                if amazon_url:
+                    return amazon_url
         except Exception as e:
             print(f"⚠️ Scrape Dealabs {entry.get('link','')[:50]} : {e}", flush=True)
 
@@ -689,6 +736,9 @@ def extract_amazon_link(entry, scrape_fallback: bool = True, stats: dict | None 
 
 
 def extract_prices_from_text(text: str) -> tuple[str | None, str | None]:
+    if not text:
+        return None, None
+    text = html.unescape(text)
     prices = re.findall(r"(\d+[.,]\d{2})\s*€", text)
     if len(prices) >= 2:
         return prices[0].replace(".", ","), prices[1].replace(".", ",")
@@ -710,11 +760,6 @@ def scrape_dealabs_prices(url: str) -> tuple[str | None, str | None]:
         text = soup.get_text(" ", strip=True)
         return extract_prices_from_text(text)
     except Exception: return None, None
-
-
-def extract_asin(url: str) -> str:
-    m = re.search(r"/(?:dp|gp/product)/([A-Z0-9]{10})", url)
-    return m.group(1) if m else ""
 
 
 def get_amazon_og_image(amazon_url: str) -> str | None:
@@ -788,6 +833,13 @@ def parse_feed(url: str, stats: dict | None = None) -> list[dict]:
             if stats is not None:
                 stats["no_amazon"] += 1
             continue
+        asin = extract_asin(amazon_url)
+        # Déterminer le domaine Amazon (par défaut fr)
+        domain_match = re.search(r"amazon\.([a-z.]+)", amazon_url)
+        domain = domain_match.group(1) if domain_match else "fr"
+        # Reconstruire l'URL propre avec le tag
+        clean_url = build_clean_amazon_url(asin, domain) if asin else add_affiliate_tag(amazon_url)
+
         deal_id = entry.get("id") or entry.get("link", "")
         if db_is_seen(deal_id):
             if stats is not None:
@@ -806,8 +858,8 @@ def parse_feed(url: str, stats: dict | None = None) -> list[dict]:
         deal = {
             "id": deal_id, "title": entry.get("title", "Deal Amazon"),
             "old_price": old_p, "price": new_p, "discount": discount,
-            "affiliate_url": add_affiliate_tag(amazon_url),
-            "amazon_url": amazon_url, "asin": extract_asin(amazon_url),
+            "affiliate_url": clean_url,
+            "amazon_url": amazon_url, "asin": asin,
             "source_link": entry.get("link", ""),
         }
         if matches_niche(deal):
@@ -874,7 +926,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ig_status = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v0.9.0</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"📸 Instagram : {ig_status}\n"
@@ -909,7 +961,7 @@ async def cancel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def scan_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != OWNER_ID:
         await update.message.reply_text("⛔ Réservé au propriétaire."); return
-    await update.message.reply_text("🔎 Scan des flux en cours (avec scrape Dealabs en fallback, ça peut prendre 1-2 min)...")
+    await update.message.reply_text("🔎 Scan des flux en cours...")
     stats = {"total": 0, "no_amazon": 0, "already_seen": 0, "not_niche": 0}
     deals = parse_all_feeds(stats)
     diagnostic = (
@@ -1101,32 +1153,13 @@ async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
 # ---------- MAIN ----------
 def main():
     threading.Thread(target=run_health_server, daemon=True).start()
-    print("🤖 FlashDeal bot en écoute...", flush=True)
+    print("🤖 FlashDeal v0.9.0 en écoute...", flush=True)
     db_init()
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_ok = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     print(f"📸 Instagram : {ig_ok}", flush=True)
     print(f"📘 Facebook : {fb_ok}", flush=True)
     print(f"📡 {len(RSS_URLS)} flux RSS configurés", flush=True)
-
-    # === TEST TEMPORAIRE RSS (à retirer après diagnostic) ===
-    try:
-        import feedparser as _fp
-        _feed = _fp.parse("https://www.dealabs.com/rss/nouveaux")
-        print(f"🧪 TEST RSS - Entrées: {len(_feed.entries)}", flush=True)
-        for _i, _e in enumerate(_feed.entries[:10]):
-            _title = _e.get("title", "")[:60]
-            _link = _e.get("link", "")
-            _summary = _e.get("summary", "") or ""
-            _has_amazon_link = "amazon" in _link.lower()
-            _has_amazon_summary = "amazon" in _summary.lower()
-            print(f"🧪 [{_i+1}] {_title}", flush=True)
-            print(f"🧪     LINK: {_link[:100]}", flush=True)
-            print(f"🧪     amazon dans link: {_has_amazon_link} | amazon dans summary: {_has_amazon_summary}", flush=True)
-    except Exception as _e:
-        print(f"🧪 TEST RSS ERREUR: {_e}", flush=True)
-    # === FIN TEST ===
-
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
     app = ApplicationBuilder().token(TOKEN).build()
