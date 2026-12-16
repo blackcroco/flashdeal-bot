@@ -806,7 +806,16 @@ def get_amazon_og_image(amazon_url: str) -> str | None:
         if r.status_code != 200: return None
         soup = BeautifulSoup(r.text, "lxml")
         og = soup.find("meta", attrs={"property": "og:image"})
-        if og and og.get("content"): return og["content"]
+        if og and og.get("content"):
+            url = og["content"]
+            for old in [
+                "._AC_UL320_", "._AC_UL300_", "._AC_UL500_", "._AC_UL600_",
+                "._AC_UL640_", "._AC_SL200_", "._AC_SL500_", "._AC_SL1000_",
+                "._SS40_", "._SS100_", "._SX300_", "._SY300_",
+                "._SX425_", "._SY425_", "._SX466_", "._SY466_",
+            ]:
+                url = url.replace(old, "._AC_SL1500_")
+            return url
     except Exception: return None
     return None
 
@@ -992,7 +1001,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ig_status = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v0.9.5</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v0.9.6</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"📸 Instagram : {ig_status}\n"
@@ -1204,7 +1213,7 @@ async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
 # ---------- MAIN ----------
 def main():
     threading.Thread(target=run_health_server, daemon=True).start()
-    print("🤖 FlashDeal v0.9.5 en écoute...", flush=True)
+    print("🤖 FlashDeal v0.9.6 en écoute...", flush=True)
     db_init()
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_ok = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
