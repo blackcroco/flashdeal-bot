@@ -610,6 +610,7 @@ class HealthHandler(BaseHTTPRequestHandler):
                 keepa_btn = ""
                 if keepa_url:
                     keepa_btn = f'''<a href="{keepa_url}" target="_blank" rel="noopener" class="btn-keepa">📊 Historique prix</a>'''
+                buy_btn = f'''<a href="{url}" target="_blank" rel="noopener" class="btn-buy">🛒 Achat direct</a>'''
                 deals_html += f"""
                 <div class="deal">
                     {f'<img src="{img}" alt="produit" loading="lazy">' if img else ''}
@@ -618,6 +619,7 @@ class HealthHandler(BaseHTTPRequestHandler):
                         <div class="price-row">{price_block}</div>
                         <div class="btn-row">
                             <a href="{url}" target="_blank" rel="noopener" class="btn-amazon">👀 Voir le deal</a>
+                            {buy_btn}
                             {cart_btn}
                             {keepa_btn}
                         </div>
@@ -656,9 +658,11 @@ class HealthHandler(BaseHTTPRequestHandler):
     .price {{ color: #e63946; font-weight: bold; font-size: 1.3em; }}
     .discount {{ background: #e63946; color: white; padding: 2px 8px; border-radius: 6px; font-size: 0.85em; font-weight: bold; }}
     .btn-row {{ display: flex; gap: 8px; flex-wrap: wrap; }}
-    .btn-amazon, .btn-cart, .btn-keepa {{ display: inline-block; padding: 10px 14px; border-radius: 8px; text-decoration: none; font-weight: bold; transition: background 0.2s; font-size: 0.9em; }}
+    .btn-amazon, .btn-cart, .btn-keepa, .btn-buy {{ display: inline-block; padding: 10px 14px; border-radius: 8px; text-decoration: none; font-weight: bold; transition: background 0.2s; font-size: 0.9em; }}
     .btn-amazon {{ background: #ff9900; color: #111; }}
     .btn-amazon:hover {{ background: #e68a00; }}
+    .btn-buy {{ background: #22c55e; color: white; }}
+    .btn-buy:hover {{ background: #16a34a; }}
     .btn-cart {{ background: #1d1d1f; color: white; }}
     .btn-cart:hover {{ background: #333; }}
     .btn-keepa {{ background: #2c7be5; color: white; }}
@@ -956,12 +960,14 @@ def build_caption(deal: dict) -> str:
 
 def build_keyboard(deal: dict) -> InlineKeyboardMarkup:
     buttons = [[InlineKeyboardButton("👀 Voir le deal", url=deal["affiliate_url"])]]
+    buy_row = [InlineKeyboardButton("🛒 Achat direct", url=deal["affiliate_url"])]
     cart_url = build_cart_url(deal.get("asin", ""), deal.get("amazon_url", ""))
     keepa_url = build_keepa_url(deal.get("asin", ""), deal.get("amazon_url", ""))
-    row2 = []
-    if cart_url: row2.append(InlineKeyboardButton("🛒 Ajouter au panier", url=cart_url))
-    if keepa_url: row2.append(InlineKeyboardButton("📊 Historique prix", url=keepa_url))
-    if row2: buttons.append(row2)
+    row3 = []
+    if cart_url: row3.append(InlineKeyboardButton("🛒 Ajouter au panier", url=cart_url))
+    if keepa_url: row3.append(InlineKeyboardButton("📊 Historique prix", url=keepa_url))
+    buttons.append(buy_row)
+    if row3: buttons.append(row3)
     return InlineKeyboardMarkup(buttons)
 
 def parse_feed(url: str, stats: dict | None = None) -> list[dict]:
@@ -1073,7 +1079,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ig_status = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v1.1.1</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v1.1.2</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"📸 Instagram : {ig_status}\n"
@@ -1316,7 +1322,7 @@ async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
 # ---------- MAIN ----------
 def main():
     threading.Thread(target=run_health_server, daemon=True).start()
-    print("🤖 FlashDeal v1.1.1 en écoute...", flush=True)
+    print("🤖 FlashDeal v1.1.2 en écoute...", flush=True)
     db_init()
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_ok = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
