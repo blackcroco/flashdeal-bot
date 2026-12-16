@@ -1,5 +1,6 @@
 import os
 import io
+import base64
 import re
 import json
 import html
@@ -116,12 +117,9 @@ def humanize_age(dt) -> str:
         now = paris_now().replace(tzinfo=None)
         delta = now - dt
         seconds = int(delta.total_seconds())
-        if seconds < 60:
-            return "à l'instant"
-        if seconds < 3600:
-            return f"il y a {seconds // 60} min"
-        if seconds < 86400:
-            return f"il y a {seconds // 3600}h"
+        if seconds < 60: return "à l'instant"
+        if seconds < 3600: return f"il y a {seconds // 60} min"
+        if seconds < 86400: return f"il y a {seconds // 3600}h"
         return f"il y a {seconds // 86400}j"
     except Exception:
         return ""
@@ -139,8 +137,7 @@ def db_connect():
 
 def db_init():
     conn = db_connect()
-    if not conn:
-        return
+    if not conn: return
     try:
         with conn.cursor() as cur:
             cur.execute("""CREATE TABLE IF NOT EXISTS seen_deals (
@@ -378,13 +375,6 @@ def _truncate_text(draw, text, font, max_width):
     return text + "…"
 
 def create_deal_image(amazon_image_url: str, deal: dict) -> str | None:
-    """
-    Génère une image composite:
-    - bandeau en haut (ancien prix barré, prix promo, remise)
-    - image Amazon au centre
-    - titre court en bas
-    Retourne une data URL (base64) ou None en cas d'échec.
-    """
     if not amazon_image_url:
         return None
     try:
@@ -394,45 +384,30 @@ def create_deal_image(amazon_image_url: str, deal: dict) -> str | None:
         if r.status_code != 200:
             return None
         img = Image.open(io.BytesIO(r.content)).convert("RGB")
-        # Redimensionne l'image produit dans un carré 800x800
         img.thumbnail((800, 800), Image.LANCZOS)
-        # Fond blanc 800x1000 (bandeau top 150 + image 800 + bas 50)
         W, H = 800, 1000
         canvas = Image.new("RGB", (W, H), (255, 255, 255))
-        # Colle l'image centrée dans la zone 800x800 (à partir de y=150)
         x = (W - img.width) // 2
         y = 150 + (800 - img.height) // 2
         canvas.paste(img, (x, y))
         draw = ImageDraw.Draw(canvas)
-
         title = deal.get("title", "Deal Amazon")
         price = deal.get("price", "")
         old_price = deal.get("old_price", "")
         discount = deal.get("discount")
-
-        # ---------- BANDEAU TOP ----------
-        # Fond dégradé orange (simple : rectangle orange vif)
         draw.rectangle([0, 0, W, 150], fill=(255, 107, 53))
-
-        # Prix promo (à gauche)
         font_old = _get_font(30)
         font_promo = _get_font(48)
         font_discount = _get_font(34)
-
         if old_price:
             text_old = f"{old_price} €"
-            # Prix barré
             draw.text((30, 25), text_old, font=font_old, fill=(255, 255, 255))
-            # Ligne de barrage
             bbox = draw.textbbox((30, 25), text_old, font=font_old)
             draw.line([(bbox[0], (bbox[1] + bbox[3]) // 2), (bbox[2], (bbox[1] + bbox[3]) // 2)],
                       fill=(255, 255, 255), width=3)
-
         if price:
             draw.text((30, 70), f"{price} €", font=font_promo, fill=(255, 255, 255))
-
         if discount:
-            # Encadré bleu à droite
             box_w, box_h = 260, 90
             bx = W - box_w - 30
             by = 30
@@ -440,15 +415,11 @@ def create_deal_image(amazon_image_url: str, deal: dict) -> str | None:
             text = f"-{discount}%"
             tw = draw.textlength(text, font=font_discount)
             draw.text((bx + (box_w - tw) // 2, by + 18), text, font=font_discount, fill=(255, 255, 255))
-
-        # ---------- BANDEAU BAS (titre) ----------
         draw.rectangle([0, H - 100, W, H], fill=(255, 255, 255))
         font_title = _get_font_regular(28)
         title_short = _truncate_text(draw, title, font_title, W - 40)
         tw = draw.textlength(title_short, font=font_title)
         draw.text(((W - tw) // 2, H - 75), title_short, font=font_title, fill=(29, 29, 31))
-
-        # Encode en base64
         buf = io.BytesIO()
         canvas.save(buf, format="PNG", optimize=True)
         b64 = base64.b64encode(buf.getvalue()).decode("ascii")
@@ -554,6 +525,33 @@ def publish_to_facebook(deal: dict, image_url: str | None) -> bool:
     except Exception as e:
         print(f"⚠️ Exception Facebook : {e}", flush=True)
         return False
+
+def publish_to_instagram_banner(caption: str) -> bool:
+    if not IG_USER_ID or not IG_ACCESS_TOKEN: return False
+    try:
+        r1 = requests.post(f"{IG_GRAPH_URL}/{IG_USER_ID}/media", data={"image_url": BANNER_URL, "caption": caption, "access_token": IG_ACCESS_TOKEN}, timeout=20)
+        data1 = r1.json()
+        if "id" not in data1:
+            print(f"⚠️ Erreur container IG banner : {data1}", flush=True); return False
+        container_id = data1["id"]
+        r2 = requests.post(f"{IG_GRAPH_URL}/{IG_USER_ID}/media_publish", data={"creation_id": container_id, "access_token": IG_ACCESS_TOKEN}, timeout=20)
+        data2 = r2.json()
+        if "id" in data2:
+            print(f"✅ Banner publié sur Instagram : {data2['id']}", flush=True); return True
+        print(f"⚠️ Erreur publish IG banner : {data2}", flush=True); return False
+    except Exception as e:
+        print(f"⚠️ Exception IG banner : {e}", flush=True); return False
+
+def publish_to_facebook_banner(caption: str) -> bool:
+    if not FB_PAGE_ID or not FB_PAGE_TOKEN: return False
+    try:
+        r = requests.post(f"{FB_GRAPH_URL}/{FB_PAGE_ID}/photos", data={"url": BANNER_URL, "caption": caption, "access_token": FB_PAGE_TOKEN}, timeout=20)
+        data = r.json()
+        if "id" in data:
+            print(f"✅ Banner publié sur Facebook : {data['id']}", flush=True); return True
+        print(f"⚠️ Erreur FB banner : {data}", flush=True); return False
+    except Exception as e:
+        print(f"⚠️ Exception FB banner : {e}", flush=True); return False
 
 # ---------- SERVEUR HTTP ----------
 class HealthHandler(BaseHTTPRequestHandler):
@@ -823,7 +821,6 @@ def scrape_dealabs_prices(url: str) -> tuple[str | None, str | None]:
     except Exception: return None, None
 
 def scrape_amazon_prices(amazon_url: str) -> tuple[str | None, str | None]:
-    """Scrape Amazon pour ancien prix barré + prix actuel."""
     if "amazon." not in amazon_url: return None, None
     try:
         r = requests.get(amazon_url, timeout=12, headers={
@@ -832,7 +829,6 @@ def scrape_amazon_prices(amazon_url: str) -> tuple[str | None, str | None]:
         })
         if r.status_code != 200: return None, None
         soup = BeautifulSoup(r.text, "lxml")
-        # Prix barré (List Price)
         old_price = None
         for sel in [
             "span.a-price.a-text-price[data-a-strike='true'] span.a-offscreen",
@@ -847,7 +843,6 @@ def scrape_amazon_prices(amazon_url: str) -> tuple[str | None, str | None]:
                     old_price = f"{v:.2f}".replace(".", ",")
                     break
                 except ValueError: pass
-        # Prix actuel
         new_price = None
         for sel in [
             "span.a-price[data-a-color='price'] span.a-offscreen",
@@ -1000,7 +995,6 @@ def parse_feed(url: str, stats: dict | None = None) -> list[dict]:
                 p = m0["price"].replace("€", "").replace(",", ".").strip()
                 if p: new_p = p.replace(".", ",")
         except Exception: pass
-        # Si pas d'ancien prix, on tente le scrape Amazon
         if not old_p:
             old_amz, new_amz = scrape_amazon_prices(amazon_url)
             if old_amz: old_p = old_amz
@@ -1079,13 +1073,13 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ig_status = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v1.1.0</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v1.1.1</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"📸 Instagram : {ig_status}\n"
         f"📘 Facebook : {fb_status}\n"
         f"📡 Sources : {len(RSS_URLS)} flux\n\n"
-        f"/scan — scanner maintenant\n/test — test complet\n/cancel — vider la file\n/help — aide",
+        f"/scan — scanner maintenant\n/test — test complet\n/lancement — post épinglé\n/cancel — vider la file\n/help — aide",
         parse_mode=ParseMode.HTML)
 
 async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1093,6 +1087,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "📖 <b>Commandes</b>\n\n"
         "/scan — scanne tous les flux RSS (+ diagnostic)\n"
         "/test — test complet sur Telegram + Facebook + Instagram\n"
+        "/lancement — publie le post « Lancement officiel » + épingle\n"
         "/cancel — vide la file d'attente\n\n"
         "🤖 <b>Auto</b> : urgents immédiats, standards 8-10/12-14/18-20h, max 5/jour, validité 4h",
         parse_mode=ParseMode.HTML)
@@ -1101,6 +1096,75 @@ async def cancel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != OWNER_ID: return
     PENDING.clear()
     await update.message.reply_text("🗑️ File vidée.")
+
+async def lancement_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != OWNER_ID:
+        await update.message.reply_text("⛔ Réservé au propriétaire."); return
+    await update.message.reply_text("🚀 Publication du post « Lancement officiel » sur les 3 canaux...")
+
+    tg_text = (
+        "🚀 <b>FlashDeal est officiellement lancé !</b>\n\n"
+        "⚡ Les meilleurs bons plans Amazon France, vérifiés chaque jour.\n"
+        "🏠 Maison • Cuisine • Beauté • Électroménager • Déco • Jardin • Bricolage\n\n"
+        "Chaque jour, on sélectionne pour vous les meilleures promos Amazon :\n"
+        "✅ Deals vérifiés à la main\n"
+        "✅ Prix en temps réel\n"
+        "✅ Liens directs vers Amazon\n\n"
+        "📢 Canal : @FlashDealFr\n"
+        "🌐 Site : flashdeal-bot.onrender.com/deals\n"
+        "📸 Insta : instagram.com/flashdeal.officiel\n\n"
+        "Rejoignez-nous et ne ratez plus aucune bonne affaire ! 🔥"
+    )
+    fb_text = (
+        "🚀 FlashDeal est officiellement lancé !\n\n"
+        "⚡ Les meilleurs bons plans Amazon France, vérifiés chaque jour.\n"
+        "🏠 Maison • Cuisine • Beauté • Électroménager • Déco • Jardin • Bricolage\n\n"
+        "Chaque jour, on sélectionne pour vous les meilleures promos Amazon :\n"
+        "✅ Deals vérifiés à la main\n"
+        "✅ Prix en temps réel\n"
+        "✅ Liens directs vers Amazon\n\n"
+        f"🌐 Site : {SITE_URL}\n"
+        f"📸 Insta : {INSTAGRAM_URL}\n"
+        f"📢 Telegram : {TELEGRAM_URL}\n\n"
+        "Rejoignez-nous et ne ratez plus aucune bonne affaire ! 🔥\n\n"
+        "#bonplan #dealdujour #flashdeal #promo #bonsplans #amazonfrance"
+    )
+    ig_text = (
+        "🚀 FlashDeal est officiellement lancé !\n\n"
+        "⚡ Les meilleurs bons plans Amazon France, vérifiés chaque jour.\n"
+        "🏠 Maison • Cuisine • Beauté • Électroménager\n\n"
+        "🔗 Lien en bio pour découvrir tous les deals !\n\n"
+        "#bonplan #dealdujour #flashdeal #promo #bonsplans #amazonfrance"
+    )
+
+    tg_ok = False
+    try:
+        sent = await context.bot.send_photo(
+            chat_id=CHANNEL_ID,
+            photo=BANNER_URL,
+            caption=tg_text,
+            parse_mode=ParseMode.HTML,
+        )
+        await context.bot.pin_chat_message(
+            chat_id=CHANNEL_ID,
+            message_id=sent.message_id,
+            disable_notification=False,
+        )
+        tg_ok = True
+        print(f"✅ Lancement publié + épinglé sur Telegram : {sent.message_id}", flush=True)
+    except Exception as e:
+        print(f"⚠️ Lancement TG : {e}", flush=True)
+
+    fb_ok = publish_to_facebook_banner(fb_text)
+    ig_ok = publish_to_instagram_banner(ig_text)
+
+    report = (
+        "🚀 <b>Post « Lancement officiel » publié</b>\n\n"
+        f"📢 Telegram : {'✅ (épinglé)' if tg_ok else '❌'}\n"
+        f"📘 Facebook : {'✅' if fb_ok else '❌'}\n"
+        f"📸 Instagram : {'✅' if ig_ok else '❌'}"
+    )
+    await update.message.reply_text(report, parse_mode=ParseMode.HTML)
 
 async def scan_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != OWNER_ID:
@@ -1163,24 +1227,20 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     deal = pending["deal"]; is_urg = pending["is_urgent"]
     if action == "pub":
-        # Génère l'image composite
         image = deal.get("image_url") or get_amazon_og_image(deal["amazon_url"], asin=deal.get("asin", ""))
         composite = create_deal_image(image, deal) if image else None
-        final_image = composite or image  # fallback sur l'image brute si composite échoue
+        final_image = composite or image
         caption = build_caption(deal)
         try:
             if final_image:
-                # Telegram accepte les data URLs (base64) en photo
                 await context.bot.send_photo(chat_id=CHANNEL_ID, photo=final_image, caption=caption, parse_mode=ParseMode.HTML, reply_markup=build_keyboard(deal))
             else:
                 await context.bot.send_message(chat_id=CHANNEL_ID, text=caption, parse_mode=ParseMode.HTML, reply_markup=build_keyboard(deal))
             ig_ok = False
             if IG_USER_ID and IG_ACCESS_TOKEN and image:
-                # Instagram exige une URL publique → on utilise l'image brute pour IG (pas de base64)
                 ig_ok = publish_to_instagram(deal, image)
             fb_ok = False
             if FB_PAGE_ID and FB_PAGE_TOKEN:
-                # Facebook accepte les data URLs en photo
                 fb_ok = publish_to_facebook(deal, final_image)
             db_save_published(deal, final_image)
             db_inc_stat(is_urg)
@@ -1256,7 +1316,7 @@ async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
 # ---------- MAIN ----------
 def main():
     threading.Thread(target=run_health_server, daemon=True).start()
-    print("🤖 FlashDeal v1.1.0 en écoute...", flush=True)
+    print("🤖 FlashDeal v1.1.1 en écoute...", flush=True)
     db_init()
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_ok = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
@@ -1270,6 +1330,7 @@ def main():
     app.add_handler(CommandHandler("help", help_cmd))
     app.add_handler(CommandHandler("scan", scan_cmd))
     app.add_handler(CommandHandler("test", test_cmd))
+    app.add_handler(CommandHandler("lancement", lancement_cmd))
     app.add_handler(CommandHandler("cancel", cancel_cmd))
     app.add_handler(CallbackQueryHandler(on_callback))
     if app.job_queue:
