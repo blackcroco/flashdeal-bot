@@ -455,19 +455,15 @@ def publish_to_facebook(deal: dict, image_url: str | None) -> bool:
 class HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         ua = self.headers.get("User-Agent", "") or ""
-        # Redirection universelle vers /deals (sauf UptimeRobot)
-        if self.path == "/" and "UptimeRobot" not in ua:
-            self.send_response(302)
-            self.send_header("Location", "/deals")
+        # UptimeRobot (ping de monitoring) → "bot is alive"
+        if "UptimeRobot" in ua:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
             self.end_headers()
+            self.wfile.write(b"FlashDeal bot is alive")
             return
-        if self.path == "/deals" or self.path == "/deals/":
-            self._serve_deals_page()
-            return
-        self.send_response(200)
-        self.send_header("Content-Type", "text/plain")
-        self.end_headers()
-        self.wfile.write(b"FlashDeal bot is alive")
+        # Tout le reste (Instagram, Facebook, Google, navigation directe) → page /deals
+        self._serve_deals_page()
 
     def do_HEAD(self):
         self.send_response(200)
@@ -1113,7 +1109,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ig_status = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v1.0.4</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v1.0.5</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"📸 Instagram : {ig_status}\n"
@@ -1326,7 +1322,7 @@ async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
 # ---------- MAIN ----------
 def main():
     threading.Thread(target=run_health_server, daemon=True).start()
-    print("🤖 FlashDeal v1.0.4 en écoute...", flush=True)
+    print("🤖 FlashDeal v1.0.5 en écoute...", flush=True)
     db_init()
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_ok = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
