@@ -60,7 +60,7 @@ RSS_URLS = [
     "https://www.dealabs.com/rss/tendance",
 ]
 
-# ---------- NICHE & QUOTA ----------
+# ---------- NICHE / BLACKLIST / QUOTA ----------
 NICHE_KEYWORDS = [
     "maison", "déco", "deco", "décoration", "decoration", "intérieur", "interieur",
     "meuble", "canapé", "canape", "fauteuil", "chaise", "table", "commode",
@@ -78,6 +78,14 @@ NICHE_KEYWORDS = [
     "perceuse", "visseuse", "scie", "ponceuse", "échelle", "echelle",
     "multimètre", "multimetre", "pince", "mesure",
 ]
+BLACKLIST_KEYWORDS = [
+    "blu-ray", "blu ray", "bluray", "dvd", "cd audio", "vinyle", "vinyl", "album",
+    "livre", "roman", "manga", "comic", "bd ",
+    "jeu vidéo", "jeu video", "console", "manette", "ps5", "ps4", "ps3",
+    "xbox", "nintendo", "switch", "gta", "call of duty", "fifa", "jeu pc",
+    "jeu switch", "jeu xbox", "jeu playstation",
+    "film", "série tv", "coffret collector",
+]
 URGENT_KEYWORDS = [
     "flash", "erreur de prix", "erreur prix", "stock limité", "stock limite",
     "jusqu'à épuisement", "vente flash", "prix cassé", "prix casse",
@@ -91,6 +99,7 @@ SLOT_MORNING = (8, 10)
 SLOT_NOON    = (12, 14)
 SLOT_EVENING = (18, 20)
 REMINDER_HOUR = 16
+SITE_MAX_AGE_DAYS = 7
 
 PENDING: dict[str, dict] = {}
 
@@ -100,6 +109,24 @@ def paris_now() -> datetime:
 
 def paris_today() -> date:
     return datetime.now(PARIS_TZ).date()
+
+def humanize_age(dt) -> str:
+    """Retourne 'il y a 2h', 'il y a 3j', etc."""
+    if not dt:
+        return ""
+    try:
+        now = paris_now().replace(tzinfo=None)
+        delta = now - dt
+        seconds = int(delta.total_seconds())
+        if seconds < 60:
+            return "à l'instant"
+        if seconds < 3600:
+            return f"il y a {seconds // 60} min"
+        if seconds < 86400:
+            return f"il y a {seconds // 3600}h"
+        return f"il y a {seconds // 86400}j"
+    except Exception:
+        return ""
 
 # ---------- NEON ----------
 def db_connect():
@@ -235,7 +262,7 @@ def db_get_expired_pending() -> list[dict]:
     if not conn: return []
     try:
         with conn.cursor() as cur:
-            cutoff = paris_now() - timedelta(hours=VALIDITY_HOURS)
+            cutoff = paris_now().replace(tzinfo=None) - timedelta(hours=VALIDITY_HOURS)
             cur.execute("SELECT uid, message_id FROM pending_deals WHERE created_at < %s", (cutoff,))
             return [{"uid": r[0], "message_id": r[1]} for r in cur.fetchall()]
     except Exception as e:
@@ -278,13 +305,17 @@ def db_save_published(deal: dict, image_url: str | None):
         conn.close()
 
 def db_get_published(limit: int = 50) -> list[dict]:
+    """Retourne uniquement les deals publiés dans les 7 derniers jours."""
     conn = db_connect()
     if not conn: return []
     try:
         with conn.cursor() as cur:
+            cutoff = paris_now().replace(tzinfo=None) - timedelta(days=SITE_MAX_AGE_DAYS)
             cur.execute("""SELECT deal_id, title, price, old_price, discount, affiliate_url, 
                        amazon_url, asin, image_url, published_at
-                FROM published_deals ORDER BY published_at DESC LIMIT %s""", (limit,))
+                FROM published_deals 
+                WHERE published_at > %s
+                ORDER BY published_at DESC LIMIT %s""", (cutoff, limit))
             rows = cur.fetchall()
             return [{"deal_id": r[0], "title": r[1], "price": r[2], "old_price": r[3],
                      "discount": r[4], "affiliate_url": r[5], "amazon_url": r[6],
@@ -340,7 +371,6 @@ def get_hashtags(title: str) -> str:
     return " ".join(hashtags[:15])
 
 def build_social_caption(deal: dict, platform: str = "instagram") -> str:
-    """Construit la légende selon la plateforme (instagram vs facebook)."""
     title = deal["title"][:200]
     lines = [f"🔥 {title}", ""]
     if deal.get("old_price"):
@@ -351,12 +381,10 @@ def build_social_caption(deal: dict, platform: str = "instagram") -> str:
         lines.append(f"📉 -{deal['discount']}%")
     lines.append("")
     if platform == "facebook":
-        # Lien cliquable dans le texte Facebook
         lines.append(f"🛒 Voir tous les deals : {SITE_URL}")
         lines.append(f"📸 Insta : {INSTAGRAM_URL}")
         lines.append(f"📢 Telegram : {TELEGRAM_URL}")
     else:
-        # Instagram : liens non cliquables dans la légende → "lien en bio"
         lines.append("🔗 Lien en bio pour en profiter !")
     lines.append("")
     lines.append(get_hashtags(title))
@@ -466,12 +494,7 @@ class HealthHandler(BaseHTTPRequestHandler):
                 amazon_url = d.get("amazon_url") or ""
                 cart_url = build_cart_url(asin, amazon_url)
                 keepa_url = build_keepa_url(asin, amazon_url)
-                date_str = ""
-                if d.get("published_at"):
-                    try:
-                        date_str = d["published_at"].strftime("%d/%m %H:%M")
-                    except Exception:
-                        date_str = ""
+                age_str = humanize_age(d.get("published_at"))
                 price_block = ""
                 if old_price:
                     price_block += f'<span class="old-price">{old_price} €</span> '
@@ -508,7 +531,7 @@ class HealthHandler(BaseHTTPRequestHandler):
                             {cart_btn}
                             {keepa_btn}
                         </div>
-                        <div class="date">{date_str}</div>
+                        <div class="date">🕐 {age_str}</div>
                     </div>
                 </div>
                 """
@@ -638,6 +661,7 @@ class HealthHandler(BaseHTTPRequestHandler):
             <a href="{FACEBOOK_URL}" target="_blank" rel="noopener">📘 Facebook</a>
             <a href="{INSTAGRAM_URL}" target="_blank" rel="noopener">📸 Instagram</a>
         </div>
+        <p style="color:#aaa; font-size:0.8em; margin:10px 0;">Deals des 7 derniers jours uniquement</p>
         <p class="disclaimer">
             En tant que Partenaire Amazon, nous percevons une commission sur les achats éligibles.
         </p>
@@ -837,7 +861,16 @@ def get_entry_image(entry) -> str | None:
             return m.group(1)
     return None
 
+def is_blacklisted(deal: dict) -> bool:
+    text = (
+        (deal.get("title", "") or "") + " " +
+        (deal.get("summary_text", "") or "")
+    ).lower()
+    return any(kw in text for kw in BLACKLIST_KEYWORDS)
+
 def matches_niche(deal: dict) -> bool:
+    if is_blacklisted(deal):
+        return False
     text = (
         (deal.get("title", "") or "") + " " +
         (deal.get("source_link", "") or "") + " " +
@@ -1009,7 +1042,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ig_status = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v0.9.7</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v0.9.8</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"📸 Instagram : {ig_status}\n"
@@ -1030,7 +1063,8 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "🤖 <b>Auto</b> :\n• Urgents → immédiat (nuit : 8h)\n"
         "• Standards → créneaux 8-10h, 12-14h, 18-20h\n"
         "• Max 5 standards/jour\n• Validité 4h\n"
-        "• Publication Telegram + Instagram + Facebook + mini-site au clic ✅",
+        "• Publication Telegram + Instagram + Facebook + mini-site au clic ✅\n"
+        "• Blacklist automatique : Blu-ray, DVD, jeux vidéo, livres",
         parse_mode=ParseMode.HTML)
 
 async def cancel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1221,7 +1255,7 @@ async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
 # ---------- MAIN ----------
 def main():
     threading.Thread(target=run_health_server, daemon=True).start()
-    print("🤖 FlashDeal v0.9.7 en écoute...", flush=True)
+    print("🤖 FlashDeal v0.9.8 en écoute...", flush=True)
     db_init()
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_ok = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
