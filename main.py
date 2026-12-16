@@ -47,6 +47,7 @@ FB_PAGE_TOKEN = os.getenv("FB_PAGE_TOKEN", "")
 FB_GRAPH_URL  = "https://graph.facebook.com/v21.0"
 
 # ---------- URLS RÉSEAUX SOCIAUX ----------
+SITE_URL      = "https://flashdeal-bot.onrender.com/deals"
 TELEGRAM_URL  = "https://t.me/FlashDealFr"
 FACEBOOK_URL  = "https://www.facebook.com/share/1CYYxkb98K/"
 INSTAGRAM_URL = "https://www.instagram.com/flashdeal.officiel"
@@ -322,7 +323,7 @@ def build_keepa_url(asin: str, amazon_url: str = "") -> str:
     keepa_code = mapping.get(domain, "1")
     return f"https://keepa.com/#!product/{keepa_code}-{asin}"
 
-# ---------- INSTAGRAM ----------
+# ---------- CAPTIONS & RÉSEAUX ----------
 def get_hashtags(title: str) -> str:
     title_lower = title.lower()
     hashtags = ["#bonplan", "#dealdujour", "#flashdeal", "#promo", "#bonsplans"]
@@ -338,7 +339,8 @@ def get_hashtags(title: str) -> str:
         hashtags += ["#jardin", "#jardinage", "#bricolage"]
     return " ".join(hashtags[:15])
 
-def build_social_caption(deal: dict) -> str:
+def build_social_caption(deal: dict, platform: str = "instagram") -> str:
+    """Construit la légende selon la plateforme (instagram vs facebook)."""
     title = deal["title"][:200]
     lines = [f"🔥 {title}", ""]
     if deal.get("old_price"):
@@ -348,7 +350,14 @@ def build_social_caption(deal: dict) -> str:
     if deal.get("discount"):
         lines.append(f"📉 -{deal['discount']}%")
     lines.append("")
-    lines.append("🔗 Lien en bio pour en profiter !")
+    if platform == "facebook":
+        # Lien cliquable dans le texte Facebook
+        lines.append(f"🛒 Voir tous les deals : {SITE_URL}")
+        lines.append(f"📸 Insta : {INSTAGRAM_URL}")
+        lines.append(f"📢 Telegram : {TELEGRAM_URL}")
+    else:
+        # Instagram : liens non cliquables dans la légende → "lien en bio"
+        lines.append("🔗 Lien en bio pour en profiter !")
     lines.append("")
     lines.append(get_hashtags(title))
     return "\n".join(lines)
@@ -360,7 +369,7 @@ def publish_to_instagram(deal: dict, image_url: str | None) -> bool:
     if not image_url:
         print("⚠️ Pas d'image pour Instagram", flush=True)
         return False
-    caption = build_social_caption(deal)
+    caption = build_social_caption(deal, platform="instagram")
     try:
         r1 = requests.post(
             f"{IG_GRAPH_URL}/{IG_USER_ID}/media",
@@ -385,12 +394,11 @@ def publish_to_instagram(deal: dict, image_url: str | None) -> bool:
         print(f"⚠️ Exception Instagram : {e}", flush=True)
         return False
 
-# ---------- FACEBOOK ----------
 def publish_to_facebook(deal: dict, image_url: str | None) -> bool:
     if not FB_PAGE_ID or not FB_PAGE_TOKEN:
         print("⚠️ Facebook non configuré", flush=True)
         return False
-    caption = build_social_caption(deal)
+    caption = build_social_caption(deal, platform="facebook")
     try:
         if image_url:
             r = requests.post(
@@ -1001,7 +1009,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ig_status = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v0.9.6</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v0.9.7</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"📸 Instagram : {ig_status}\n"
@@ -1213,7 +1221,7 @@ async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
 # ---------- MAIN ----------
 def main():
     threading.Thread(target=run_health_server, daemon=True).start()
-    print("🤖 FlashDeal v0.9.6 en écoute...", flush=True)
+    print("🤖 FlashDeal v0.9.7 en écoute...", flush=True)
     db_init()
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_ok = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
