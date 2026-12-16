@@ -111,8 +111,7 @@ def paris_today() -> date:
     return datetime.now(PARIS_TZ).date()
 
 def humanize_age(dt) -> str:
-    if not dt:
-        return ""
+    if not dt: return ""
     try:
         now = paris_now().replace(tzinfo=None)
         delta = now - dt
@@ -121,58 +120,68 @@ def humanize_age(dt) -> str:
         if seconds < 3600: return f"il y a {seconds // 60} min"
         if seconds < 86400: return f"il y a {seconds // 3600}h"
         return f"il y a {seconds // 86400}j"
-    except Exception:
-        return ""
+    except Exception: return ""
+
+def time_remaining(published_at) -> str:
+    """Retourne 'Expire dans 3h' ou 'Expire dans 2h30' selon le temps restant."""
+    if not published_at: return ""
+    try:
+        now = paris_now().replace(tzinfo=None)
+        expire_at = published_at + timedelta(hours=VALIDITY_HOURS)
+        delta = expire_at - now
+        seconds = int(delta.total_seconds())
+        if seconds <= 0: return "Expiré"
+        if seconds < 3600:
+            return f"Expire dans {seconds // 60} min"
+        h = seconds // 3600
+        m = (seconds % 3600) // 60
+        return f"Expire dans {h}h" if m == 0 else f"Expire dans {h}h{m:02d}"
+    except Exception: return ""
+
+def deal_score(deal: dict) -> tuple[str, str]:
+    """Retourne (emoji, label) selon la remise : HOT / WARM / COOL."""
+    d = deal.get("discount")
+    if d and d >= 50: return ("🔥", "HOT")
+    if d and d >= 30: return ("⚡", "WARM")
+    return ("✅", "COOL")
+
+def deal_category(deal: dict) -> str:
+    """Catégorie thématique dominante du deal."""
+    text = (deal.get("title", "") or "").lower()
+    cats = [
+        ("Cuisine", ["cuisine", "casserole", "poêle", "poele", "cafetière", "cafetiere", "robot cuiseur", "mixeur", "blender", "ustensile", "vaisselle", "four", "micro-onde", "friteuse", "airfryer", "bouilloire", "grille-pain"]),
+        ("Beauté", ["beauté", "beaute", "parfum", "crème", "creme", "soin", "cosmétique", "cosmetique", "shampoing", "cheveux", "maquillage", "skincare", "sérum", "serum"]),
+        ("Électroménager", ["électroménager", "electromenager", "frigo", "réfrigérateur", "refrigerateur", "lave-vaisselle", "lave-linge", "aspirateur", "robot pâtissier"]),
+        ("Jardin", ["jardin", "jardinage", "arrosage", "potager", "tondeuse", "barbecue", "piscine", "chauffage", "radiateur"]),
+        ("Bricolage", ["bricolage", "outil", "outillage", "perceuse", "visseuse", "scie", "ponceuse", "échelle", "echelle", "multimètre", "multimetre", "pince", "mesure", "boulonneuse"]),
+        ("Déco", ["déco", "deco", "décoration", "decoration", "lampe", "luminaire", "tapis", "rideau", "cadre", "miroir"]),
+    ]
+    for cat, kws in cats:
+        if any(kw in text for kw in kws): return cat
+    return "Maison"
 
 # ---------- NEON ----------
 def db_connect():
     if not DATABASE_URL:
-        print("⚠️ DATABASE_URL manquant", flush=True)
-        return None
-    try:
-        return psycopg2.connect(DATABASE_URL, sslmode="require")
+        print("⚠️ DATABASE_URL manquant", flush=True); return None
+    try: return psycopg2.connect(DATABASE_URL, sslmode="require")
     except Exception as e:
-        print(f"⚠️ Erreur connexion Neon : {e}", flush=True)
-        return None
+        print(f"⚠️ Erreur connexion Neon : {e}", flush=True); return None
 
 def db_init():
     conn = db_connect()
     if not conn: return
     try:
         with conn.cursor() as cur:
-            cur.execute("""CREATE TABLE IF NOT EXISTS seen_deals (
-                deal_id TEXT PRIMARY KEY,
-                created_at TIMESTAMP DEFAULT NOW())""")
-            cur.execute("""CREATE TABLE IF NOT EXISTS daily_stats (
-                date DATE PRIMARY KEY,
-                standard_count INTEGER DEFAULT 0,
-                urgent_count INTEGER DEFAULT 0)""")
-            cur.execute("""CREATE TABLE IF NOT EXISTS pending_deals (
-                uid TEXT PRIMARY KEY,
-                deal_data JSONB NOT NULL,
-                created_at TIMESTAMP DEFAULT NOW(),
-                is_urgent BOOLEAN DEFAULT FALSE,
-                message_id BIGINT)""")
-            cur.execute("""CREATE TABLE IF NOT EXISTS published_deals (
-                id SERIAL PRIMARY KEY,
-                deal_id TEXT UNIQUE,
-                title TEXT NOT NULL,
-                price TEXT,
-                old_price TEXT,
-                discount INTEGER,
-                affiliate_url TEXT NOT NULL,
-                amazon_url TEXT,
-                asin TEXT,
-                image_url TEXT,
-                published_at TIMESTAMP DEFAULT NOW())""")
-            cur.execute("""CREATE INDEX IF NOT EXISTS idx_published_at 
-                ON published_deals(published_at DESC)""")
+            cur.execute("""CREATE TABLE IF NOT EXISTS seen_deals (deal_id TEXT PRIMARY KEY, created_at TIMESTAMP DEFAULT NOW())""")
+            cur.execute("""CREATE TABLE IF NOT EXISTS daily_stats (date DATE PRIMARY KEY, standard_count INTEGER DEFAULT 0, urgent_count INTEGER DEFAULT 0)""")
+            cur.execute("""CREATE TABLE IF NOT EXISTS pending_deals (uid TEXT PRIMARY KEY, deal_data JSONB NOT NULL, created_at TIMESTAMP DEFAULT NOW(), is_urgent BOOLEAN DEFAULT FALSE, message_id BIGINT)""")
+            cur.execute("""CREATE TABLE IF NOT EXISTS published_deals (id SERIAL PRIMARY KEY, deal_id TEXT UNIQUE, title TEXT NOT NULL, price TEXT, old_price TEXT, discount INTEGER, affiliate_url TEXT NOT NULL, amazon_url TEXT, asin TEXT, image_url TEXT, published_at TIMESTAMP DEFAULT NOW())""")
+            cur.execute("""CREATE INDEX IF NOT EXISTS idx_published_at ON published_deals(published_at DESC)""")
         conn.commit()
         print("✅ Tables Neon prêtes", flush=True)
-    except Exception as e:
-        print(f"⚠️ Erreur init Neon : {e}", flush=True)
-    finally:
-        conn.close()
+    except Exception as e: print(f"⚠️ Erreur init Neon : {e}", flush=True)
+    finally: conn.close()
 
 def db_is_seen(deal_id: str) -> bool:
     conn = db_connect()
@@ -210,13 +219,7 @@ def db_inc_stat(is_urgent: bool):
     if not conn: return
     try:
         with conn.cursor() as cur:
-            cur.execute(
-                "INSERT INTO daily_stats (date, standard_count, urgent_count) VALUES (%s, %s, %s) "
-                "ON CONFLICT (date) DO UPDATE SET "
-                "standard_count = daily_stats.standard_count + %s, "
-                "urgent_count = daily_stats.urgent_count + %s",
-                (paris_today(), 0 if is_urgent else 1, 1 if is_urgent else 0,
-                 0 if is_urgent else 1, 1 if is_urgent else 0),)
+            cur.execute("INSERT INTO daily_stats (date, standard_count, urgent_count) VALUES (%s, %s, %s) ON CONFLICT (date) DO UPDATE SET standard_count = daily_stats.standard_count + %s, urgent_count = daily_stats.urgent_count + %s", (paris_today(), 0 if is_urgent else 1, 1 if is_urgent else 0, 0 if is_urgent else 1, 1 if is_urgent else 0))
         conn.commit()
     except Exception: pass
     finally: conn.close()
@@ -226,8 +229,7 @@ def db_save_pending(uid: str, deal: dict, is_urgent: bool):
     if not conn: return
     try:
         with conn.cursor() as cur:
-            cur.execute("INSERT INTO pending_deals (uid, deal_data, is_urgent) VALUES (%s, %s, %s) ON CONFLICT (uid) DO NOTHING",
-                        (uid, json.dumps(deal), is_urgent))
+            cur.execute("INSERT INTO pending_deals (uid, deal_data, is_urgent) VALUES (%s, %s, %s) ON CONFLICT (uid) DO NOTHING", (uid, json.dumps(deal), is_urgent))
         conn.commit()
     except Exception: pass
     finally: conn.close()
@@ -261,8 +263,7 @@ def db_get_expired_pending() -> list[dict]:
             cur.execute("SELECT uid, message_id FROM pending_deals WHERE created_at < %s", (cutoff,))
             return [{"uid": r[0], "message_id": r[1]} for r in cur.fetchall()]
     except Exception as e:
-        print(f"⚠️ db_get_expired : {e}", flush=True)
-        return []
+        print(f"⚠️ db_get_expired : {e}", flush=True); return []
     finally: conn.close()
 
 def db_get_pending_deal(uid: str) -> dict | None:
@@ -282,177 +283,168 @@ def db_save_published(deal: dict, image_url: str | None):
     if not conn: return
     try:
         with conn.cursor() as cur:
-            cur.execute("""
-                INSERT INTO published_deals 
-                (deal_id, title, price, old_price, discount, affiliate_url, amazon_url, asin, image_url)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
-                ON CONFLICT (deal_id) DO UPDATE SET
-                    title = EXCLUDED.title, price = EXCLUDED.price,
-                    old_price = EXCLUDED.old_price, discount = EXCLUDED.discount,
-                    image_url = EXCLUDED.image_url
-            """, (deal["id"], deal["title"], deal.get("price"), deal.get("old_price"),
-                  deal.get("discount"), deal["affiliate_url"], deal.get("amazon_url"),
-                  deal.get("asin"), image_url))
+            cur.execute("INSERT INTO published_deals (deal_id, title, price, old_price, discount, affiliate_url, amazon_url, asin, image_url) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT (deal_id) DO UPDATE SET title = EXCLUDED.title, price = EXCLUDED.price, old_price = EXCLUDED.old_price, discount = EXCLUDED.discount, image_url = EXCLUDED.image_url", (deal["id"], deal["title"], deal.get("price"), deal.get("old_price"), deal.get("discount"), deal["affiliate_url"], deal.get("amazon_url"), deal.get("asin"), image_url))
         conn.commit()
-    except Exception as e:
-        print(f"⚠️ db_save_published : {e}", flush=True)
-    finally:
-        conn.close()
+    except Exception as e: print(f"⚠️ db_save_published : {e}", flush=True)
+    finally: conn.close()
 
-def db_get_published(limit: int = 50) -> list[dict]:
+def db_get_published(limit: int = 100) -> list[dict]:
     conn = db_connect()
     if not conn: return []
     try:
         with conn.cursor() as cur:
             cutoff = paris_now().replace(tzinfo=None) - timedelta(days=SITE_MAX_AGE_DAYS)
-            cur.execute("""SELECT deal_id, title, price, old_price, discount, affiliate_url, 
-                       amazon_url, asin, image_url, published_at
-                FROM published_deals 
-                WHERE published_at > %s
-                ORDER BY published_at DESC LIMIT %s""", (cutoff, limit))
+            cur.execute("SELECT deal_id, title, price, old_price, discount, affiliate_url, amazon_url, asin, image_url, published_at FROM published_deals WHERE published_at > %s ORDER BY published_at DESC LIMIT %s", (cutoff, limit))
             rows = cur.fetchall()
-            return [{"deal_id": r[0], "title": r[1], "price": r[2], "old_price": r[3],
-                     "discount": r[4], "affiliate_url": r[5], "amazon_url": r[6],
-                     "asin": r[7], "image_url": r[8], "published_at": r[9]} for r in rows]
+            return [{"deal_id": r[0], "title": r[1], "price": r[2], "old_price": r[3], "discount": r[4], "affiliate_url": r[5], "amazon_url": r[6], "asin": r[7], "image_url": r[8], "published_at": r[9]} for r in rows]
     except Exception as e:
-        print(f"⚠️ db_get_published : {e}", flush=True)
-        return []
+        print(f"⚠️ db_get_published : {e}", flush=True); return []
     finally: conn.close()
 
 # ---------- HELPERS PANIER & KEEPA ----------
 def build_cart_url(asin: str, amazon_url: str = "") -> str:
-    if not asin:
-        return ""
+    if not asin: return ""
     m = re.search(r"amazon\.([a-z.]+)", amazon_url or "")
     domain = f"amazon.{m.group(1)}" if m else "amazon.fr"
-    return (
-        f"https://www.{domain}/gp/aws/cart/add.html"
-        f"?ASIN.1={asin}&Quantity.1=1&tag={AFFILIATE_TAG}"
-    )
+    return f"https://www.{domain}/gp/aws/cart/add.html?ASIN.1={asin}&Quantity.1=1&tag={AFFILIATE_TAG}"
 
 def build_keepa_url(asin: str, amazon_url: str = "") -> str:
-    if not asin:
-        return ""
+    if not asin: return ""
     domain = "fr"
     m = re.search(r"amazon\.([a-z.]+)", amazon_url or "")
-    if m:
-        domain = m.group(1)
-    mapping = {
-        "fr": "1", "com": "1", "be": "1",
-        "co.uk": "2", "uk": "2",
-        "de": "3",
-        "it": "4",
-        "es": "5",
-        "ca": "6",
-    }
+    if m: domain = m.group(1)
+    mapping = {"fr": "1", "com": "1", "be": "1", "co.uk": "2", "uk": "2", "de": "3", "it": "4", "es": "5", "ca": "6"}
     keepa_code = mapping.get(domain, "1")
     return f"https://keepa.com/#!product/{keepa_code}-{asin}"
 
 # ---------- IMAGE COMPOSITE ----------
 def _get_font(size: int):
-    try:
-        return ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", size)
+    try: return ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", size)
     except Exception:
-        try:
-            return ImageFont.truetype("DejaVuSans-Bold.ttf", size)
-        except Exception:
-            return ImageFont.load_default()
+        try: return ImageFont.truetype("DejaVuSans-Bold.ttf", size)
+        except Exception: return ImageFont.load_default()
 
 def _get_font_regular(size: int):
-    try:
-        return ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", size)
+    try: return ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", size)
     except Exception:
-        try:
-            return ImageFont.truetype("DejaVuSans.ttf", size)
-        except Exception:
-            return ImageFont.load_default()
+        try: return ImageFont.truetype("DejaVuSans.ttf", size)
+        except Exception: return ImageFont.load_default()
 
 def _truncate_text(draw, text, font, max_width):
-    if draw.textlength(text, font=font) <= max_width:
-        return text
+    if draw.textlength(text, font=font) <= max_width: return text
     while len(text) > 3 and draw.textlength(text + "…", font=font) > max_width:
         text = text[:-1]
     return text + "…"
 
-def create_deal_image(amazon_image_url: str, deal: dict) -> str | None:
-    if not amazon_image_url:
-        return None
+def create_deal_image(amazon_image_url: str, deal: dict, remaining_str: str = "") -> str | None:
+    """
+    Image composite v2:
+    - Bandeau orange (110px) : prix barré rouge + prix promo blanc + économie
+    - Bandeau bleu remise (encadré) : -X%
+    - Badge "✓ Vérifié FlashDeal" en haut à gauche
+    - Compte à rebours en bas du bandeau
+    - Image Amazon au centre
+    - Titre court en bas
+    """
+    if not amazon_image_url: return None
     try:
-        r = requests.get(amazon_image_url, timeout=10, headers={
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
-        })
-        if r.status_code != 200:
-            return None
+        r = requests.get(amazon_image_url, timeout=10, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
+        if r.status_code != 200: return None
         img = Image.open(io.BytesIO(r.content)).convert("RGB")
-        img.thumbnail((800, 800), Image.LANCZOS)
+        img.thumbnail((800, 700), Image.LANCZOS)
         W, H = 800, 1000
         canvas = Image.new("RGB", (W, H), (255, 255, 255))
+        # Zone image : 800 x 700 à partir de y=180
         x = (W - img.width) // 2
-        y = 150 + (800 - img.height) // 2
+        y = 180 + (700 - img.height) // 2
         canvas.paste(img, (x, y))
         draw = ImageDraw.Draw(canvas)
         title = deal.get("title", "Deal Amazon")
         price = deal.get("price", "")
         old_price = deal.get("old_price", "")
         discount = deal.get("discount")
-        draw.rectangle([0, 0, W, 150], fill=(255, 107, 53))
-        font_old = _get_font(30)
+        # ---------- BANDEAU TOP (180px) ----------
+        draw.rectangle([0, 0, W, 180], fill=(255, 107, 53))
+        # Badge Vérifié en haut à gauche
+        badge_text = "✓ Vérifié FlashDeal"
+        font_badge = _get_font(20)
+        bw = draw.textlength(badge_text, font=font_badge) + 24
+        draw.rounded_rectangle([16, 12, 16 + bw, 46], radius=8, fill=(0, 0, 0))
+        draw.text((28, 17), badge_text, font=font_badge, fill=(255, 255, 255))
+        # Compte à rebours en haut à droite
+        if remaining_str:
+            font_cd = _get_font(22)
+            cd_w = draw.textlength(remaining_str, font=font_cd) + 20
+            draw.rounded_rectangle([W - cd_w - 16, 12, W - 16, 46], radius=8, fill=(31, 111, 235))
+            draw.text((W - cd_w - 6, 16), remaining_str, font=font_cd, fill=(255, 255, 255))
+        # Prix barré (à gauche, sous le badge)
+        font_old = _get_font(26)
         font_promo = _get_font(48)
+        font_econ = _get_font(22)
         font_discount = _get_font(34)
+        text_old_y = 60
         if old_price:
             text_old = f"{old_price} €"
-            draw.text((30, 25), text_old, font=font_old, fill=(255, 255, 255))
-            bbox = draw.textbbox((30, 25), text_old, font=font_old)
-            draw.line([(bbox[0], (bbox[1] + bbox[3]) // 2), (bbox[2], (bbox[1] + bbox[3]) // 2)],
-                      fill=(255, 255, 255), width=3)
+            draw.text((24, text_old_y), text_old, font=font_old, fill=(255, 255, 255))
+            bbox = draw.textbbox((24, text_old_y), text_old, font=font_old)
+            draw.line([(bbox[0], (bbox[1] + bbox[3]) // 2), (bbox[2], (bbox[1] + bbox[3]) // 2)], fill=(255, 0, 0), width=3)
         if price:
-            draw.text((30, 70), f"{price} €", font=font_promo, fill=(255, 255, 255))
+            draw.text((24, 95), f"{price} €", font=font_promo, fill=(255, 255, 255))
+        # Économie
+        if old_price and price:
+            try:
+                o = float(old_price.replace(",", "."))
+                n = float(price.replace(",", "."))
+                econ = o - n
+                if econ > 0:
+                    econ_text = f"Économisez {econ:.2f} €".replace(".", ",")
+                    draw.text((24, 148), econ_text, font=font_econ, fill=(255, 255, 255))
+            except ValueError: pass
+        # Encadré remise à droite
         if discount:
-            box_w, box_h = 260, 90
-            bx = W - box_w - 30
-            by = 30
+            box_w, box_h = 200, 80
+            bx = W - box_w - 24
+            by = 60
             draw.rounded_rectangle([bx, by, bx + box_w, by + box_h], radius=12, fill=(31, 111, 235))
             text = f"-{discount}%"
             tw = draw.textlength(text, font=font_discount)
-            draw.text((bx + (box_w - tw) // 2, by + 18), text, font=font_discount, fill=(255, 255, 255))
-        draw.rectangle([0, H - 100, W, H], fill=(255, 255, 255))
-        font_title = _get_font_regular(28)
+            draw.text((bx + (box_w - tw) // 2, by + 16), text, font=font_discount, fill=(255, 255, 255))
+        # ---------- BANDEAU BAS (titre) ----------
+        draw.rectangle([0, H - 120, W, H], fill=(255, 255, 255))
+        font_title = _get_font_regular(26)
         title_short = _truncate_text(draw, title, font_title, W - 40)
         tw = draw.textlength(title_short, font=font_title)
-        draw.text(((W - tw) // 2, H - 75), title_short, font=font_title, fill=(29, 29, 31))
+        draw.text(((W - tw) // 2, H - 60), title_short, font=font_title, fill=(29, 29, 31))
         buf = io.BytesIO()
         canvas.save(buf, format="PNG", optimize=True)
         b64 = base64.b64encode(buf.getvalue()).decode("ascii")
         return f"data:image/png;base64,{b64}"
     except Exception as e:
-        print(f"⚠️ create_deal_image : {e}", flush=True)
-        return None
+        print(f"⚠️ create_deal_image : {e}", flush=True); return None
 
 # ---------- CAPTIONS & RÉSEAUX ----------
 def get_hashtags(title: str) -> str:
     title_lower = title.lower()
     hashtags = ["#bonplan", "#dealdujour", "#flashdeal", "#promo", "#bonsplans"]
-    if any(w in title_lower for w in ["cuisine", "casserole", "poêle", "robot", "cafetière", "ustensile", "vaisselle"]):
-        hashtags += ["#cuisine", "#cuisson", "#ustensiles", "#cuisinemaison"]
-    if any(w in title_lower for w in ["maison", "déco", "lampe", "tapis", "rideau", "meuble", "literie", "canapé"]):
-        hashtags += ["#maison", "#deco", "#decoration", "#interieur"]
-    if any(w in title_lower for w in ["beauté", "beaute", "parfum", "crème", "soin", "cosmétique", "cheveux"]):
-        hashtags += ["#beaute", "#cosmetique", "#soin", "#skincare"]
-    if any(w in title_lower for w in ["aspirateur", "électroménager", "electromenager", "frigo", "lave", "micro-onde"]):
-        hashtags += ["#electromenager", "#electro"]
-    if any(w in title_lower for w in ["jardin", "outil", "barbecue", "piscine", "tondeuse"]):
-        hashtags += ["#jardin", "#jardinage", "#bricolage"]
+    if any(w in title_lower for w in ["cuisine", "casserole", "poêle", "robot", "cafetière", "ustensile", "vaisselle"]): hashtags += ["#cuisine", "#cuisson", "#ustensiles", "#cuisinemaison"]
+    if any(w in title_lower for w in ["maison", "déco", "lampe", "tapis", "rideau", "meuble", "literie", "canapé"]): hashtags += ["#maison", "#deco", "#decoration", "#interieur"]
+    if any(w in title_lower for w in ["beauté", "beaute", "parfum", "crème", "soin", "cosmétique", "cheveux"]): hashtags += ["#beaute", "#cosmetique", "#soin", "#skincare"]
+    if any(w in title_lower for w in ["aspirateur", "électroménager", "electromenager", "frigo", "lave", "micro-onde"]): hashtags += ["#electromenager", "#electro"]
+    if any(w in title_lower for w in ["jardin", "outil", "barbecue", "piscine", "tondeuse"]): hashtags += ["#jardin", "#jardinage", "#bricolage"]
     return " ".join(hashtags[:15])
 
 def build_social_caption(deal: dict, platform: str = "instagram") -> str:
     title = deal["title"][:200]
-    lines = [f"🔥 {title}", ""]
-    if deal.get("old_price"):
-        lines.append(f"~~{deal['old_price']} €~~")
-    if deal.get("price"):
-        lines.append(f"💰 {deal['price']} €")
-    if deal.get("discount"):
-        lines.append(f"📉 -{deal['discount']}%")
+    emoji, label = deal_score(deal)
+    lines = [f"{emoji} {title} [{label}]", ""]
+    if deal.get("old_price"): lines.append(f"~~{deal['old_price']} €~~")
+    if deal.get("price"): lines.append(f"💰 {deal['price']} €")
+    if deal.get("discount"): lines.append(f"📉 -{deal['discount']}%")
+    if deal.get("old_price") and deal.get("price"):
+        try:
+            econ = float(deal["old_price"].replace(",", ".")) - float(deal["price"].replace(",", "."))
+            if econ > 0: lines.append(f"💸 Économisez {econ:.2f} €".replace(".", ","))
+        except ValueError: pass
     lines.append("")
     if platform == "facebook":
         lines.append(f"🛒 Voir tous les deals : {SITE_URL}")
@@ -465,66 +457,40 @@ def build_social_caption(deal: dict, platform: str = "instagram") -> str:
     return "\n".join(lines)
 
 def publish_to_instagram(deal: dict, image_url: str | None) -> bool:
-    if not IG_USER_ID or not IG_ACCESS_TOKEN:
-        print("⚠️ Instagram non configuré", flush=True)
-        return False
-    if not image_url:
-        print("⚠️ Pas d'image pour Instagram", flush=True)
-        return False
+    if not IG_USER_ID or not IG_ACCESS_TOKEN: return False
+    if not image_url: return False
     caption = build_social_caption(deal, platform="instagram")
     try:
-        r1 = requests.post(
-            f"{IG_GRAPH_URL}/{IG_USER_ID}/media",
-            data={"image_url": image_url, "caption": caption, "access_token": IG_ACCESS_TOKEN},
-            timeout=20,)
+        r1 = requests.post(f"{IG_GRAPH_URL}/{IG_USER_ID}/media", data={"image_url": image_url, "caption": caption, "access_token": IG_ACCESS_TOKEN}, timeout=20)
         data1 = r1.json()
         if "id" not in data1:
-            print(f"⚠️ Erreur container IG : {data1}", flush=True)
-            return False
+            print(f"⚠️ Erreur container IG : {data1}", flush=True); return False
         container_id = data1["id"]
-        r2 = requests.post(
-            f"{IG_GRAPH_URL}/{IG_USER_ID}/media_publish",
-            data={"creation_id": container_id, "access_token": IG_ACCESS_TOKEN},
-            timeout=20,)
+        r2 = requests.post(f"{IG_GRAPH_URL}/{IG_USER_ID}/media_publish", data={"creation_id": container_id, "access_token": IG_ACCESS_TOKEN}, timeout=20)
         data2 = r2.json()
         if "id" in data2:
-            print(f"✅ Publié sur Instagram : {data2['id']}", flush=True)
-            return True
-        print(f"⚠️ Erreur publish IG : {data2}", flush=True)
-        return False
+            print(f"✅ Publié sur Instagram : {data2['id']}", flush=True); return True
+        print(f"⚠️ Erreur publish IG : {data2}", flush=True); return False
     except Exception as e:
-        print(f"⚠️ Exception Instagram : {e}", flush=True)
-        return False
+        print(f"⚠️ Exception Instagram : {e}", flush=True); return False
 
 def publish_to_facebook(deal: dict, image_url: str | None) -> bool:
-    if not FB_PAGE_ID or not FB_PAGE_TOKEN:
-        print("⚠️ Facebook non configuré", flush=True)
-        return False
+    if not FB_PAGE_ID or not FB_PAGE_TOKEN: return False
     caption = build_social_caption(deal, platform="facebook")
     try:
         if image_url:
-            r = requests.post(
-                f"{FB_GRAPH_URL}/{FB_PAGE_ID}/photos",
-                data={"url": image_url, "caption": caption, "access_token": FB_PAGE_TOKEN},
-                timeout=20,)
+            r = requests.post(f"{FB_GRAPH_URL}/{FB_PAGE_ID}/photos", data={"url": image_url, "caption": caption, "access_token": FB_PAGE_TOKEN}, timeout=20)
             data = r.json()
             if "id" in data:
-                print(f"✅ Publié sur Facebook (photo) : {data['id']}", flush=True)
-                return True
+                print(f"✅ Publié sur Facebook (photo) : {data['id']}", flush=True); return True
             print(f"⚠️ Facebook /photos échoué : {data} — fallback /feed", flush=True)
-        r = requests.post(
-            f"{FB_GRAPH_URL}/{FB_PAGE_ID}/feed",
-            data={"message": caption, "access_token": FB_PAGE_TOKEN},
-            timeout=20,)
+        r = requests.post(f"{FB_GRAPH_URL}/{FB_PAGE_ID}/feed", data={"message": caption, "access_token": FB_PAGE_TOKEN}, timeout=20)
         data = r.json()
         if "id" in data:
-            print(f"✅ Publié sur Facebook (texte) : {data['id']}", flush=True)
-            return True
-        print(f"⚠️ Erreur publish FB : status={r.status_code} data={data}", flush=True)
-        return False
+            print(f"✅ Publié sur Facebook (texte) : {data['id']}", flush=True); return True
+        print(f"⚠️ Erreur publish FB : status={r.status_code} data={data}", flush=True); return False
     except Exception as e:
-        print(f"⚠️ Exception Facebook : {e}", flush=True)
-        return False
+        print(f"⚠️ Exception Facebook : {e}", flush=True); return False
 
 def publish_to_instagram_banner(caption: str) -> bool:
     if not IG_USER_ID or not IG_ACCESS_TOKEN: return False
@@ -575,15 +541,12 @@ class HealthHandler(BaseHTTPRequestHandler):
         pass
 
     def _serve_deals_page(self):
-        deals = db_get_published(50)
+        deals = db_get_published(100)
+        # Filtres thématiques + score
+        categories_set = sorted(set(deal_category(d) for d in deals))
         deals_html = ""
         if not deals:
-            deals_html = """
-            <div class="empty">
-                <p>🔥 Aucun deal publié pour l'instant.</p>
-                <p>Revenez dans quelques heures !</p>
-            </div>
-            """
+            deals_html = '<div class="empty"><p>🔥 Aucun deal publié pour l\'instant.</p><p>Revenez dans quelques heures !</p></div>'
         else:
             for d in deals:
                 img = d.get("image_url") or ""
@@ -597,26 +560,28 @@ class HealthHandler(BaseHTTPRequestHandler):
                 cart_url = build_cart_url(asin, amazon_url)
                 keepa_url = build_keepa_url(asin, amazon_url)
                 age_str = humanize_age(d.get("published_at"))
+                cat = deal_category(d)
+                emoji, label = deal_score(d)
                 price_block = ""
-                if old_price:
-                    price_block += f'<span class="old-price">{old_price} €</span> '
-                if price:
-                    price_block += f'<span class="price">{price} €</span>'
-                if discount:
-                    price_block += f' <span class="discount">-{discount}%</span>'
-                cart_btn = ""
-                if cart_url:
-                    cart_btn = f'''<a href="{cart_url}" target="_blank" rel="noopener" class="btn-cart">🛒 Ajouter au panier</a>'''
-                keepa_btn = ""
-                if keepa_url:
-                    keepa_btn = f'''<a href="{keepa_url}" target="_blank" rel="noopener" class="btn-keepa">📊 Historique prix</a>'''
-                buy_btn = f'''<a href="{url}" target="_blank" rel="noopener" class="btn-buy">🛒 Achat direct</a>'''
+                if old_price: price_block += f'<span class="old-price">{old_price} €</span> '
+                if price: price_block += f'<span class="price">{price} €</span>'
+                if discount: price_block += f' <span class="discount">-{discount}%</span>'
+                econ_block = ""
+                if old_price and price:
+                    try:
+                        econ = float(old_price.replace(",", ".")) - float(price.replace(",", "."))
+                        if econ > 0: econ_block = f'<span class="econ">💸 Économisez {econ:.2f} €</span>'.replace(".", ",")
+                    except ValueError: pass
+                cart_btn = f'<a href="{cart_url}" target="_blank" rel="noopener" class="btn-cart">🛒 Ajouter au panier</a>' if cart_url else ""
+                keepa_btn = f'<a href="{keepa_url}" target="_blank" rel="noopener" class="btn-keepa">📊 Historique prix</a>' if keepa_url else ""
+                buy_btn = f'<a href="{url}" target="_blank" rel="noopener" class="btn-buy">🛒 Achat direct</a>'
                 deals_html += f"""
-                <div class="deal">
+                <div class="deal" data-cat="{cat}" data-score="{label}">
                     {f'<img src="{img}" alt="produit" loading="lazy">' if img else ''}
                     <div class="deal-body">
+                        <div class="deal-badges"><span class="badge-score">{emoji} {label}</span><span class="badge-cat">{cat}</span></div>
                         <h2>{title}</h2>
-                        <div class="price-row">{price_block}</div>
+                        <div class="price-row">{price_block} {econ_block}</div>
                         <div class="btn-row">
                             <a href="{url}" target="_blank" rel="noopener" class="btn-amazon">👀 Voir le deal</a>
                             {buy_btn}
@@ -627,6 +592,10 @@ class HealthHandler(BaseHTTPRequestHandler):
                     </div>
                 </div>
                 """
+        # Filtres
+        filter_btns = '<button class="filter-btn active" data-filter="all">Tous</button>'
+        for cat in categories_set:
+            filter_btns += f'<button class="filter-btn" data-filter="{cat}">{cat}</button>'
         page = f"""<!DOCTYPE html>
 <html lang="fr">
 <head>
@@ -649,14 +618,21 @@ class HealthHandler(BaseHTTPRequestHandler):
     header .niche {{ font-size: 0.9em; opacity: 0.95; margin-bottom: 4px; }}
     header p.tagline {{ font-size: 0.85em; opacity: 0.95; font-style: italic; }}
     .container {{ max-width: 800px; margin: 20px auto; padding: 0 15px; }}
+    .filters {{ display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }}
+    .filter-btn {{ padding: 6px 14px; border-radius: 20px; border: 1px solid #ddd; background: white; color: #555; font-size: 13px; cursor: pointer; }}
+    .filter-btn.active {{ background: #ff6b35; color: white; border-color: #ff6b35; }}
     .deal {{ background: white; border-radius: 12px; overflow: hidden; margin-bottom: 20px; box-shadow: 0 2px 8px rgba(0,0,0,0.08); display: flex; flex-direction: column; }}
     .deal img {{ width: 100%; max-height: 500px; object-fit: contain; background: #fafafa; }}
     .deal-body {{ padding: 15px; }}
+    .deal-badges {{ display: flex; gap: 8px; margin-bottom: 8px; }}
+    .badge-score {{ background: #fff3e0; color: #e65100; padding: 3px 10px; border-radius: 12px; font-size: 12px; font-weight: bold; }}
+    .badge-cat {{ background: #e3f2fd; color: #1565c0; padding: 3px 10px; border-radius: 12px; font-size: 12px; font-weight: bold; }}
     .deal h2 {{ font-size: 1.05em; margin-bottom: 10px; color: #1d1d1f; }}
     .price-row {{ margin-bottom: 12px; }}
     .old-price {{ text-decoration: line-through; color: #999; font-size: 1em; }}
     .price {{ color: #e63946; font-weight: bold; font-size: 1.3em; }}
     .discount {{ background: #e63946; color: white; padding: 2px 8px; border-radius: 6px; font-size: 0.85em; font-weight: bold; }}
+    .econ {{ background: #e8f5e9; color: #2e7d32; padding: 2px 8px; border-radius: 6px; font-size: 0.85em; font-weight: bold; }}
     .btn-row {{ display: flex; gap: 8px; flex-wrap: wrap; }}
     .btn-amazon, .btn-cart, .btn-keepa, .btn-buy {{ display: inline-block; padding: 10px 14px; border-radius: 8px; text-decoration: none; font-weight: bold; transition: background 0.2s; font-size: 0.9em; }}
     .btn-amazon {{ background: #ff9900; color: #111; }}
@@ -684,7 +660,10 @@ class HealthHandler(BaseHTTPRequestHandler):
         <div class="niche">Maison • Cuisine • Beauté • Électroménager</div>
         <p class="tagline">Les meilleurs bons plans, vérifiés chaque jour.</p>
     </header>
-    <div class="container">{deals_html}</div>
+    <div class="container">
+        <div class="filters">{filter_btns}</div>
+        <div id="dealsList">{deals_html}</div>
+    </div>
     <footer>
         <div class="social-links">
             <a href="{TELEGRAM_URL}" target="_blank" rel="noopener">📢 Telegram</a>
@@ -694,6 +673,18 @@ class HealthHandler(BaseHTTPRequestHandler):
         <p style="color:#aaa; font-size:0.8em; margin:10px 0;">Deals des 7 derniers jours uniquement</p>
         <p class="disclaimer">En tant que Partenaire Amazon, nous percevons une commission sur les achats éligibles.</p>
     </footer>
+    <script>
+        document.querySelectorAll('.filter-btn').forEach(btn => {{
+            btn.addEventListener('click', () => {{
+                document.querySelectorAll('.filter-btn').forEach(b => b.classList.remove('active'));
+                btn.classList.add('active');
+                const f = btn.dataset.filter;
+                document.querySelectorAll('.deal').forEach(d => {{
+                    d.style.display = (f === 'all' || d.dataset.cat === f) ? '' : 'none';
+                }});
+            }});
+        }});
+    </script>
 </body>
 </html>"""
         self.send_response(200)
@@ -708,8 +699,7 @@ def run_health_server():
 
 # ---------- HELPERS AMAZON ----------
 def add_affiliate_tag(url: str) -> str:
-    if "amazon." not in url and "amzn." not in url:
-        return url
+    if "amazon." not in url and "amzn." not in url: return url
     url = re.sub(r"([?&])tag=[^&]*", r"\1", url).rstrip("?&")
     sep = "&" if "?" in url else "?"
     return f"{url}{sep}tag={AFFILIATE_TAG}"
@@ -782,8 +772,7 @@ def extract_amazon_link(entry, scrape_fallback: bool = True, stats: dict | None 
             r = requests.get(entry["link"], timeout=12, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"})
             if r.status_code == 200:
                 if "cloudflare" in r.text.lower()[:2000] and "challenge" in r.text.lower()[:2000]:
-                    print(f"⚠️ Cloudflare bloqué sur {entry.get('link','')[:50]}", flush=True)
-                    return None
+                    print(f"⚠️ Cloudflare bloqué sur {entry.get('link','')[:50]}", flush=True); return None
                 amazon_url = extract_amazon_from_text(r.text)
                 if amazon_url: return amazon_url
         except Exception as e:
@@ -810,80 +799,39 @@ def extract_prices_from_text(text: str) -> tuple[str | None, str | None]:
     if len(prices) == 1: return None, prices[0]
     return None, None
 
-def scrape_dealabs_prices(url: str) -> tuple[str | None, str | None]:
-    if "dealabs.com" not in url: return None, None
-    try:
-        r = requests.get(url, timeout=10, headers={"User-Agent": "Mozilla/5.0"})
-        if r.status_code != 200: return None, None
-        soup = BeautifulSoup(r.text, "lxml")
-        og = soup.find("meta", attrs={"property": "og:description"})
-        if og and og.get("content"):
-            old_p, new_p = extract_prices_from_text(og["content"])
-            if new_p: return old_p, new_p
-        text = soup.get_text(" ", strip=True)
-        return extract_prices_from_text(text)
-    except Exception: return None, None
-
 def scrape_amazon_prices(amazon_url: str) -> tuple[str | None, str | None]:
     if "amazon." not in amazon_url: return None, None
     try:
-        r = requests.get(amazon_url, timeout=12, headers={
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
-            "Accept-Language": "fr-FR,fr;q=0.9,en;q=0.8",
-        })
+        r = requests.get(amazon_url, timeout=12, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36", "Accept-Language": "fr-FR,fr;q=0.9,en;q=0.8"})
         if r.status_code != 200: return None, None
         soup = BeautifulSoup(r.text, "lxml")
         old_price = None
-        for sel in [
-            "span.a-price.a-text-price[data-a-strike='true'] span.a-offscreen",
-            "span.a-price.a-text-price span.a-offscreen",
-            "span.basisPrice span.a-offscreen",
-        ]:
+        for sel in ["span.a-price.a-text-price[data-a-strike='true'] span.a-offscreen", "span.a-price.a-text-price span.a-offscreen", "span.basisPrice span.a-offscreen"]:
             el = soup.select_one(sel)
             if el:
                 txt = el.get_text(strip=True).replace("€", "").replace("\u00a0", "").replace(" ", "").replace(",", ".")
-                try:
-                    v = float(txt)
-                    old_price = f"{v:.2f}".replace(".", ",")
-                    break
+                try: v = float(txt); old_price = f"{v:.2f}".replace(".", ","); break
                 except ValueError: pass
         new_price = None
-        for sel in [
-            "span.a-price[data-a-color='price'] span.a-offscreen",
-            "span#price_inside_buybox",
-            "span.priceToPay span.a-offscreen",
-        ]:
+        for sel in ["span.a-price[data-a-color='price'] span.a-offscreen", "span#price_inside_buybox", "span.priceToPay span.a-offscreen"]:
             el = soup.select_one(sel)
             if el:
                 txt = el.get_text(strip=True).replace("€", "").replace("\u00a0", "").replace(" ", "").replace(",", ".")
-                try:
-                    v = float(txt)
-                    new_price = f"{v:.2f}".replace(".", ",")
-                    break
+                try: v = float(txt); new_price = f"{v:.2f}".replace(".", ","); break
                 except ValueError: pass
         return old_price, new_price
     except Exception as e:
-        print(f"⚠️ scrape_amazon_prices : {e}", flush=True)
-        return None, None
+        print(f"⚠️ scrape_amazon_prices : {e}", flush=True); return None, None
 
 def upgrade_amazon_image_url(url: str) -> str:
     if not url: return url
-    for old in [
-        "._AC_UL320_", "._AC_UL300_", "._AC_UL500_", "._AC_UL600_",
-        "._AC_UL640_", "._AC_SL200_", "._AC_SL500_", "._AC_SL1000_",
-        "._SS40_", "._SS100_", "._SX300_", "._SY300_",
-        "._SX425_", "._SY425_", "._SX466_", "._SY466_",
-        "._SL300_", "._SL500_", "._SL1000_",
-    ]:
+    for old in ["._AC_UL320_", "._AC_UL300_", "._AC_UL500_", "._AC_UL600_", "._AC_UL640_", "._AC_SL200_", "._AC_SL500_", "._AC_SL1000_", "._SS40_", "._SS100_", "._SX300_", "._SY300_", "._SX425_", "._SY425_", "._SX466_", "._SY466_", "._SL300_", "._SL500_", "._SL1000_"]:
         url = url.replace(old, "._AC_SL1500_")
     return url
 
 def get_amazon_og_image(amazon_url: str, asin: str = "") -> str | None:
     try:
-        r = requests.get(amazon_url, timeout=12, headers={
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
-            "Accept-Language": "fr-FR,fr;q=0.9,en;q=0.8",
-        })
+        r = requests.get(amazon_url, timeout=12, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36", "Accept-Language": "fr-FR,fr;q=0.9,en;q=0.8"})
         if r.status_code == 200:
             text = r.text
             dyn_match = re.search(r'data-a-dynamic-image="([^"]+)"', text)
@@ -892,29 +840,21 @@ def get_amazon_og_image(amazon_url: str, asin: str = "") -> str | None:
                     dyn_json = html.unescape(dyn_match.group(1))
                     data = json.loads(dyn_json)
                     if data:
-                        best_url = None
-                        best_size = 0
+                        best_url = None; best_size = 0
                         for u, dims in data.items():
                             try:
                                 size = max(dims) if isinstance(dims, list) else 0
-                                if size > best_size:
-                                    best_size = size
-                                    best_url = u
+                                if size > best_size: best_size = size; best_url = u
                             except Exception: continue
-                        if best_url:
-                            return upgrade_amazon_image_url(best_url)
+                        if best_url: return upgrade_amazon_image_url(best_url)
                 except Exception: pass
             soup = BeautifulSoup(text, "lxml")
             landing = soup.find("img", id="landingImage")
-            if landing and landing.get("src"):
-                return upgrade_amazon_image_url(landing["src"])
+            if landing and landing.get("src"): return upgrade_amazon_image_url(landing["src"])
             og = soup.find("meta", attrs={"property": "og:image"})
-            if og and og.get("content"):
-                return upgrade_amazon_image_url(og["content"])
-    except Exception as e:
-        print(f"⚠️ get_amazon_og_image : {e}", flush=True)
-    if asin:
-        return f"https://images-na.ssl-images-amazon.com/images/P/{asin}.01.LZZZZZZZ.jpg"
+            if og and og.get("content"): return upgrade_amazon_image_url(og["content"])
+    except Exception as e: print(f"⚠️ get_amazon_og_image : {e}", flush=True)
+    if asin: return f"https://images-na.ssl-images-amazon.com/images/P/{asin}.01.LZZZZZZZ.jpg"
     return None
 
 def get_entry_image(entry) -> str | None:
@@ -950,24 +890,32 @@ def is_night() -> bool:
 
 def build_caption(deal: dict) -> str:
     title = html.escape(deal["title"][:200])
-    lines = [f"🔥 <b>{title}</b>", ""]
+    emoji, label = deal_score(deal)
+    lines = [f"{emoji} <b>{title}</b> [{label}]", ""]
     if deal.get("old_price"): lines.append(f"<s>{deal['old_price']} €</s>")
     if deal.get("price"): lines.append(f"💰 <b>{deal['price']} €</b>")
     if deal.get("discount"): lines.append(f"📉 <b>-{deal['discount']}%</b>")
+    if deal.get("old_price") and deal.get("price"):
+        try:
+            econ = float(deal["old_price"].replace(",", ".")) - float(deal["price"].replace(",", "."))
+            if econ > 0: lines.append(f"💸 Économisez <b>{econ:.2f} €</b>".replace(".", ","))
+        except ValueError: pass
     if deal.get("price") or deal.get("old_price"): lines.append("")
     lines.append(f"🔗 <a href='{deal['affiliate_url']}'>Voir sur Amazon</a>")
     return "\n".join(lines)
 
 def build_keyboard(deal: dict) -> InlineKeyboardMarkup:
     buttons = [[InlineKeyboardButton("👀 Voir le deal", url=deal["affiliate_url"])]]
-    buy_row = [InlineKeyboardButton("🛒 Achat direct", url=deal["affiliate_url"])]
+    buttons.append([InlineKeyboardButton("🛒 Achat direct", url=deal["affiliate_url"])])
     cart_url = build_cart_url(deal.get("asin", ""), deal.get("amazon_url", ""))
     keepa_url = build_keepa_url(deal.get("asin", ""), deal.get("amazon_url", ""))
     row3 = []
     if cart_url: row3.append(InlineKeyboardButton("🛒 Ajouter au panier", url=cart_url))
     if keepa_url: row3.append(InlineKeyboardButton("📊 Historique prix", url=keepa_url))
-    buttons.append(buy_row)
     if row3: buttons.append(row3)
+    # Bouton Partager (ouvre le partage natif Telegram)
+    share_text = f"🔥 {deal['title'][:80]} — {deal.get('price','')} € {deal.get('affiliate_url','')}"
+    buttons.append([InlineKeyboardButton("📤 Partager", url=f"https://t.me/share/url?url={deal.get('affiliate_url','')}&text={share_text}")])
     return InlineKeyboardMarkup(buttons)
 
 def parse_feed(url: str, stats: dict | None = None) -> list[dict]:
@@ -1013,15 +961,7 @@ def parse_feed(url: str, stats: dict | None = None) -> list[dict]:
                 if o > n: discount = round((1 - n / o) * 100)
             except ValueError: pass
         image_url = get_amazon_og_image(amazon_url, asin=asin) or get_entry_image(entry)
-        deal = {
-            "id": deal_id, "title": entry.get("title", "Deal Amazon"),
-            "old_price": old_p, "price": new_p, "discount": discount,
-            "affiliate_url": clean_url,
-            "amazon_url": amazon_url, "asin": asin,
-            "source_link": entry.get("link", ""),
-            "summary_text": summary_text[:300],
-            "image_url": image_url or "",
-        }
+        deal = {"id": deal_id, "title": entry.get("title", "Deal Amazon"), "old_price": old_p, "price": new_p, "discount": discount, "affiliate_url": clean_url, "amazon_url": amazon_url, "asin": asin, "source_link": entry.get("link", ""), "summary_text": summary_text[:300], "image_url": image_url or ""}
         if matches_niche(deal): deals.append(deal)
         else:
             if stats is not None: stats["not_niche"] += 1
@@ -1035,11 +975,8 @@ def parse_all_feeds(stats: dict | None = None) -> list[dict]:
             print(f"🔎 Scan de {url}", flush=True)
             deals = parse_feed(url, stats)
             for d in deals:
-                if d["id"] not in seen_ids:
-                    seen_ids.add(d["id"])
-                    all_deals.append(d)
-        except Exception as e:
-            print(f"⚠️ Erreur flux {url} : {e}", flush=True)
+                if d["id"] not in seen_ids: seen_ids.add(d["id"]); all_deals.append(d)
+        except Exception as e: print(f"⚠️ Erreur flux {url} : {e}", flush=True)
     return all_deals
 
 # ---------- ENVOI DEALS ----------
@@ -1047,20 +984,17 @@ async def send_deal_to_moderation(context: ContextTypes.DEFAULT_TYPE, deal: dict
     urgent = is_urgent(deal)
     standard_count, _ = db_get_today_stats()
     if not urgent and standard_count >= QUOTA_MAX_STANDARD:
-        print(f"⏸️ Quota standard atteint", flush=True); return
+        print("⏸️ Quota standard atteint", flush=True); return
     if not urgent and not in_slot():
-        print(f"⏸️ Hors créneau", flush=True); return
+        print("⏸️ Hors créneau", flush=True); return
     if urgent and is_night():
         uid = f"night-{deal['id'][-8:]}"
         db_mark_seen(deal["id"]); db_save_pending(uid, deal, True)
-        print(f"🌙 Deal urgent stocké pour 8h", flush=True); return
+        print("🌙 Deal urgent stocké pour 8h", flush=True); return
     db_mark_seen(deal["id"])
     uid = f"{'u' if urgent else 's'}-{deal['id'][-8:]}"
     db_save_pending(uid, deal, urgent)
-    keyboard = InlineKeyboardMarkup([[
-        InlineKeyboardButton("✅ Publier", callback_data=f"pub:{uid}"),
-        InlineKeyboardButton("❌ Rejeter", callback_data=f"rej:{uid}"),
-    ]])
+    keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("✅ Publier", callback_data=f"pub:{uid}"), InlineKeyboardButton("❌ Rejeter", callback_data=f"rej:{uid}")]])
     prefix = "⚡ <b>DEAL URGENT</b>\n\n" if urgent else "🆕 <b>Deal en attente</b>\n\n"
     caption = prefix + build_caption(deal)
     image = deal.get("image_url") or get_amazon_og_image(deal["amazon_url"], asin=deal.get("asin", ""))
@@ -1070,8 +1004,7 @@ async def send_deal_to_moderation(context: ContextTypes.DEFAULT_TYPE, deal: dict
         else:
             msg = await context.bot.send_message(chat_id=MOD_GROUP_ID, text=caption, parse_mode=ParseMode.HTML, reply_markup=keyboard)
         db_update_pending_msg(uid, msg.message_id)
-    except Exception as e:
-        print(f"⚠️ envoi deal : {e}", flush=True)
+    except Exception as e: print(f"⚠️ envoi deal : {e}", flush=True)
 
 # ---------- COMMANDES ----------
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1079,7 +1012,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ig_status = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v1.1.2</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v1.2.0</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"📸 Instagram : {ig_status}\n"
@@ -1095,7 +1028,8 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/test — test complet sur Telegram + Facebook + Instagram\n"
         "/lancement — publie le post « Lancement officiel » + épingle\n"
         "/cancel — vide la file d'attente\n\n"
-        "🤖 <b>Auto</b> : urgents immédiats, standards 8-10/12-14/18-20h, max 5/jour, validité 4h",
+        "🤖 <b>Auto</b> : urgents immédiats, standards 8-10/12-14/18-20h, max 5/jour, validité 4h\n"
+        "🎯 <b>Nouveautés v1.2.0</b> : compte à rebours, avant/après, badge vérifié, partager, filtres, score HOT/WARM/COOL",
         parse_mode=ParseMode.HTML)
 
 async def cancel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1107,69 +1041,19 @@ async def lancement_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != OWNER_ID:
         await update.message.reply_text("⛔ Réservé au propriétaire."); return
     await update.message.reply_text("🚀 Publication du post « Lancement officiel » sur les 3 canaux...")
-
-    tg_text = (
-        "🚀 <b>FlashDeal est officiellement lancé !</b>\n\n"
-        "⚡ Les meilleurs bons plans Amazon France, vérifiés chaque jour.\n"
-        "🏠 Maison • Cuisine • Beauté • Électroménager • Déco • Jardin • Bricolage\n\n"
-        "Chaque jour, on sélectionne pour vous les meilleures promos Amazon :\n"
-        "✅ Deals vérifiés à la main\n"
-        "✅ Prix en temps réel\n"
-        "✅ Liens directs vers Amazon\n\n"
-        "📢 Canal : @FlashDealFr\n"
-        "🌐 Site : flashdeal-bot.onrender.com/deals\n"
-        "📸 Insta : instagram.com/flashdeal.officiel\n\n"
-        "Rejoignez-nous et ne ratez plus aucune bonne affaire ! 🔥"
-    )
-    fb_text = (
-        "🚀 FlashDeal est officiellement lancé !\n\n"
-        "⚡ Les meilleurs bons plans Amazon France, vérifiés chaque jour.\n"
-        "🏠 Maison • Cuisine • Beauté • Électroménager • Déco • Jardin • Bricolage\n\n"
-        "Chaque jour, on sélectionne pour vous les meilleures promos Amazon :\n"
-        "✅ Deals vérifiés à la main\n"
-        "✅ Prix en temps réel\n"
-        "✅ Liens directs vers Amazon\n\n"
-        f"🌐 Site : {SITE_URL}\n"
-        f"📸 Insta : {INSTAGRAM_URL}\n"
-        f"📢 Telegram : {TELEGRAM_URL}\n\n"
-        "Rejoignez-nous et ne ratez plus aucune bonne affaire ! 🔥\n\n"
-        "#bonplan #dealdujour #flashdeal #promo #bonsplans #amazonfrance"
-    )
-    ig_text = (
-        "🚀 FlashDeal est officiellement lancé !\n\n"
-        "⚡ Les meilleurs bons plans Amazon France, vérifiés chaque jour.\n"
-        "🏠 Maison • Cuisine • Beauté • Électroménager\n\n"
-        "🔗 Lien en bio pour découvrir tous les deals !\n\n"
-        "#bonplan #dealdujour #flashdeal #promo #bonsplans #amazonfrance"
-    )
-
+    tg_text = "🚀 <b>FlashDeal est officiellement lancé !</b>\n\n⚡ Les meilleurs bons plans Amazon France, vérifiés chaque jour.\n🏠 Maison • Cuisine • Beauté • Électroménager • Déco • Jardin • Bricolage\n\nChaque jour, on sélectionne pour vous les meilleures promos Amazon :\n✅ Deals vérifiés à la main\n✅ Prix en temps réel\n✅ Liens directs vers Amazon\n\n📢 Canal : @FlashDealFr\n🌐 Site : flashdeal-bot.onrender.com/deals\n📸 Insta : instagram.com/flashdeal.officiel\n\nRejoignez-nous et ne ratez plus aucune bonne affaire ! 🔥"
+    fb_text = "🚀 FlashDeal est officiellement lancé !\n\n⚡ Les meilleurs bons plans Amazon France, vérifiés chaque jour.\n🏠 Maison • Cuisine • Beauté • Électroménager • Déco • Jardin • Bricolage\n\nChaque jour, on sélectionne pour vous les meilleures promos Amazon :\n✅ Deals vérifiés à la main\n✅ Prix en temps réel\n✅ Liens directs vers Amazon\n\n" + f"🌐 Site : {SITE_URL}\n📸 Insta : {INSTAGRAM_URL}\n📢 Telegram : {TELEGRAM_URL}\n\nRejoignez-nous et ne ratez plus aucune bonne affaire ! 🔥\n\n#bonplan #dealdujour #flashdeal #promo #bonsplans #amazonfrance"
+    ig_text = "🚀 FlashDeal est officiellement lancé !\n\n⚡ Les meilleurs bons plans Amazon France, vérifiés chaque jour.\n🏠 Maison • Cuisine • Beauté • Électroménager\n\n🔗 Lien en bio pour découvrir tous les deals !\n\n#bonplan #dealdujour #flashdeal #promo #bonsplans #amazonfrance"
     tg_ok = False
     try:
-        sent = await context.bot.send_photo(
-            chat_id=CHANNEL_ID,
-            photo=BANNER_URL,
-            caption=tg_text,
-            parse_mode=ParseMode.HTML,
-        )
-        await context.bot.pin_chat_message(
-            chat_id=CHANNEL_ID,
-            message_id=sent.message_id,
-            disable_notification=False,
-        )
+        sent = await context.bot.send_photo(chat_id=CHANNEL_ID, photo=BANNER_URL, caption=tg_text, parse_mode=ParseMode.HTML)
+        await context.bot.pin_chat_message(chat_id=CHANNEL_ID, message_id=sent.message_id, disable_notification=False)
         tg_ok = True
         print(f"✅ Lancement publié + épinglé sur Telegram : {sent.message_id}", flush=True)
-    except Exception as e:
-        print(f"⚠️ Lancement TG : {e}", flush=True)
-
+    except Exception as e: print(f"⚠️ Lancement TG : {e}", flush=True)
     fb_ok = publish_to_facebook_banner(fb_text)
     ig_ok = publish_to_instagram_banner(ig_text)
-
-    report = (
-        "🚀 <b>Post « Lancement officiel » publié</b>\n\n"
-        f"📢 Telegram : {'✅ (épinglé)' if tg_ok else '❌'}\n"
-        f"📘 Facebook : {'✅' if fb_ok else '❌'}\n"
-        f"📸 Instagram : {'✅' if ig_ok else '❌'}"
-    )
+    report = f"🚀 <b>Post « Lancement officiel » publié</b>\n\n📢 Telegram : {'✅ (épinglé)' if tg_ok else '❌'}\n📘 Facebook : {'✅' if fb_ok else '❌'}\n📸 Instagram : {'✅' if ig_ok else '❌'}"
     await update.message.reply_text(report, parse_mode=ParseMode.HTML)
 
 async def scan_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1178,44 +1062,25 @@ async def scan_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text("🔎 Scan des flux en cours...")
     stats = {"total": 0, "no_amazon": 0, "already_seen": 0, "not_niche": 0}
     deals = parse_all_feeds(stats)
-    diagnostic = (
-        f"📊 <b>Diagnostic scan</b>\n\n"
-        f"📥 Entrées RSS lues : {stats['total']}\n"
-        f"🔗 Sans lien Amazon : {stats['no_amazon']}\n"
-        f"👁️ Déjà vus : {stats['already_seen']}\n"
-        f"🚫 Hors niche : {stats['not_niche']}\n"
-        f"✅ Nouveaux deals niche : {len(deals)}"
-    )
+    diagnostic = f"📊 <b>Diagnostic scan</b>\n\n📥 Entrées RSS lues : {stats['total']}\n🔗 Sans lien Amazon : {stats['no_amazon']}\n👁️ Déjà vus : {stats['already_seen']}\n🚫 Hors niche : {stats['not_niche']}\n✅ Nouveaux deals niche : {len(deals)}"
     if not deals:
-        await update.message.reply_text(f"Aucun nouveau deal dans la niche.\n\n{diagnostic}", parse_mode=ParseMode.HTML)
-        return
+        await update.message.reply_text(f"Aucun nouveau deal dans la niche.\n\n{diagnostic}", parse_mode=ParseMode.HTML); return
     sent = 0
     for deal in deals[:15]:
-        await send_deal_to_moderation(context, deal)
-        sent += 1
+        await send_deal_to_moderation(context, deal); sent += 1
     await update.message.reply_text(f"✅ {sent} deal(s) envoyé(s) en modération.\n\n{diagnostic}", parse_mode=ParseMode.HTML)
 
 async def test_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != OWNER_ID: return
-    fake = {
-        "id": f"test-{datetime.now().timestamp()}",
-        "title": "Robot cuiseur Moulinex — Test Complet",
-        "old_price": "199,99", "price": "89,99", "discount": 55,
-        "affiliate_url": f"https://www.amazon.fr/dp/B000TEST00?tag={AFFILIATE_TAG}",
-        "amazon_url": "https://www.amazon.fr/dp/B000TEST00",
-        "asin": "B000TEST00", "source_link": "#",
-    }
+    fake = {"id": f"test-{datetime.now().timestamp()}", "title": "Robot cuiseur Moulinex — Test Complet", "old_price": "199,99", "price": "89,99", "discount": 55, "affiliate_url": f"https://www.amazon.fr/dp/B000TEST00?tag={AFFILIATE_TAG}", "amazon_url": "https://www.amazon.fr/dp/B000TEST00", "asin": "B000TEST00", "source_link": "#"}
     test_image = "https://images.unsplash.com/photo-1505740420928-5e560c06d30e?w=800"
     await update.message.reply_text("🧪 Test complet lancé (Telegram + FB + Insta)...")
     tg_ok = False
     try:
-        await context.bot.send_photo(chat_id=CHANNEL_ID, photo=test_image, caption=build_caption(fake), parse_mode=ParseMode.HTML, reply_markup=build_keyboard(fake))
-        tg_ok = True
+        await context.bot.send_photo(chat_id=CHANNEL_ID, photo=test_image, caption=build_caption(fake), parse_mode=ParseMode.HTML, reply_markup=build_keyboard(fake)); tg_ok = True
     except Exception as e: print(f"⚠️ Test TG : {e}", flush=True)
-    fb_ok = False
-    if FB_PAGE_ID and FB_PAGE_TOKEN: fb_ok = publish_to_facebook(fake, test_image)
-    ig_ok = False
-    if IG_USER_ID and IG_ACCESS_TOKEN: ig_ok = publish_to_instagram(fake, test_image)
+    fb_ok = publish_to_facebook(fake, test_image) if (FB_PAGE_ID and FB_PAGE_TOKEN) else False
+    ig_ok = publish_to_instagram(fake, test_image) if (IG_USER_ID and IG_ACCESS_TOKEN) else False
     report = f"📊 <b>Résultat du test complet</b>\n\n📢 Telegram : {'✅' if tg_ok else '❌'}\n📘 Facebook : {'✅' if fb_ok else '❌'}\n📸 Instagram : {'✅' if ig_ok else '❌'}"
     await update.message.reply_text(report, parse_mode=ParseMode.HTML)
 
@@ -1234,7 +1099,8 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     deal = pending["deal"]; is_urg = pending["is_urgent"]
     if action == "pub":
         image = deal.get("image_url") or get_amazon_og_image(deal["amazon_url"], asin=deal.get("asin", ""))
-        composite = create_deal_image(image, deal) if image else None
+        remaining = time_remaining(datetime.now(PARIS_TZ).replace(tzinfo=None))
+        composite = create_deal_image(image, deal, remaining) if image else None
         final_image = composite or image
         caption = build_caption(deal)
         try:
@@ -1242,16 +1108,11 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await context.bot.send_photo(chat_id=CHANNEL_ID, photo=final_image, caption=caption, parse_mode=ParseMode.HTML, reply_markup=build_keyboard(deal))
             else:
                 await context.bot.send_message(chat_id=CHANNEL_ID, text=caption, parse_mode=ParseMode.HTML, reply_markup=build_keyboard(deal))
-            ig_ok = False
-            if IG_USER_ID and IG_ACCESS_TOKEN and image:
-                ig_ok = publish_to_instagram(deal, image)
-            fb_ok = False
-            if FB_PAGE_ID and FB_PAGE_TOKEN:
-                fb_ok = publish_to_facebook(deal, final_image)
+            ig_ok = publish_to_instagram(deal, image) if (IG_USER_ID and IG_ACCESS_TOKEN and image) else False
+            fb_ok = publish_to_facebook(deal, final_image) if (FB_PAGE_ID and FB_PAGE_TOKEN) else False
             db_save_published(deal, final_image)
             db_inc_stat(is_urg)
-            db_remove_pending(uid)
-            PENDING.pop(uid, None)
+            db_remove_pending(uid); PENDING.pop(uid, None)
             if not is_urg:
                 s, _ = db_get_today_stats()
                 if s >= QUOTA_MAX_STANDARD:
@@ -1262,8 +1123,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if IG_USER_ID and IG_ACCESS_TOKEN: msg += " + Instagram ✅" if ig_ok else " (Instagram ❌)"
             if FB_PAGE_ID and FB_PAGE_TOKEN: msg += " + Facebook ✅" if fb_ok else " (Facebook ❌)"
             await context.bot.send_message(chat_id=MOD_GROUP_ID, text=msg)
-        except Exception as e:
-            await query.message.reply_text(f"❌ Erreur : {e}")
+        except Exception as e: await query.message.reply_text(f"❌ Erreur : {e}")
     elif action == "rej":
         db_remove_pending(uid); PENDING.pop(uid, None)
         try: await query.message.delete()
@@ -1305,8 +1165,7 @@ async def expire_job(context: ContextTypes.DEFAULT_TYPE):
     for item in expired:
         uid = item["uid"]; msg_id = item["message_id"]
         if msg_id:
-            try:
-                await context.bot.edit_message_caption(chat_id=MOD_GROUP_ID, message_id=msg_id, caption="⏰ <b>Deal expiré</b> (plus de 4h sans validation)", parse_mode=ParseMode.HTML)
+            try: await context.bot.edit_message_caption(chat_id=MOD_GROUP_ID, message_id=msg_id, caption="⏰ <b>Deal expiré</b> (plus de 4h sans validation)", parse_mode=ParseMode.HTML)
             except Exception: pass
         db_remove_pending(uid); PENDING.pop(uid, None)
     if expired: print(f"⏰ {len(expired)} deal(s) expiré(s)", flush=True)
@@ -1322,7 +1181,7 @@ async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
 # ---------- MAIN ----------
 def main():
     threading.Thread(target=run_health_server, daemon=True).start()
-    print("🤖 FlashDeal v1.1.2 en écoute...", flush=True)
+    print("🤖 FlashDeal v1.2.0 en écoute...", flush=True)
     db_init()
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_ok = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
