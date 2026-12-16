@@ -299,7 +299,6 @@ def db_get_published(limit: int = 100) -> list[dict]:
 
 # ---------- HELPERS PANIER & KEEPA ----------
 def build_cart_url(asin: str, amazon_url: str = "", ref: str = "") -> str:
-    """Lien 'Ajouter au panier' Amazon avec tag affiliation + ref tracking."""
     if not asin: return ""
     m = re.search(r"amazon\.([a-z.]+)", amazon_url or "")
     domain = f"amazon.{m.group(1)}" if m else "amazon.fr"
@@ -617,8 +616,8 @@ class HealthHandler(BaseHTTPRequestHandler):
     .btn-amazon, .btn-cart, .btn-keepa, .btn-buy {{ display: inline-block; padding: 10px 14px; border-radius: 8px; text-decoration: none; font-weight: bold; transition: background 0.2s; font-size: 0.9em; }}
     .btn-amazon {{ background: #ff9900; color: #111; }}
     .btn-amazon:hover {{ background: #e68a00; }}
-    .btn-buy {{ background: #0066cc; color: white; }}
-    .btn-buy:hover {{ background: #0052a3; }}
+    .btn-buy {{ background: #22c55e; color: white; }}
+    .btn-buy:hover {{ background: #16a34a; }}
     .btn-cart {{ background: #1d1d1f; color: white; }}
     .btn-cart:hover {{ background: #333; }}
     .btn-keepa {{ background: #2c7be5; color: white; }}
@@ -995,7 +994,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ig_status = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v1.2.1</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v1.2.2</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"📸 Instagram : {ig_status}\n"
@@ -1012,7 +1011,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/lancement — publie le post « Lancement officiel » + épingle\n"
         "/cancel — vide la file d'attente\n\n"
         "🤖 <b>Auto</b> : urgents immédiats, standards 8-10/12-14/18-20h, max 5/jour, validité 4h\n"
-        "🎯 <b>Nouveautés v1.2.1</b> : bouton 💳 Achat direct (Telegram + mini-site) + URLs différenciées avec ref_ tracking",
+        "🎯 <b>Nouveautés v1.2.2</b> : bouton 💳 Achat direct vert sur mini-site, URLs différenciées",
         parse_mode=ParseMode.HTML)
 
 async def cancel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1164,7 +1163,7 @@ async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
 # ---------- MAIN ----------
 def main():
     threading.Thread(target=run_health_server, daemon=True).start()
-    print("🤖 FlashDeal v1.2.1 en écoute...", flush=True)
+    print("🤖 FlashDeal v1.2.2 en écoute...", flush=True)
     db_init()
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_ok = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
