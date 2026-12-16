@@ -123,7 +123,6 @@ def humanize_age(dt) -> str:
     except Exception: return ""
 
 def time_remaining(published_at) -> str:
-    """Retourne 'Expire dans 3h' ou 'Expire dans 2h30' selon le temps restant."""
     if not published_at: return ""
     try:
         now = paris_now().replace(tzinfo=None)
@@ -131,22 +130,19 @@ def time_remaining(published_at) -> str:
         delta = expire_at - now
         seconds = int(delta.total_seconds())
         if seconds <= 0: return "Expiré"
-        if seconds < 3600:
-            return f"Expire dans {seconds // 60} min"
+        if seconds < 3600: return f"Expire dans {seconds // 60} min"
         h = seconds // 3600
         m = (seconds % 3600) // 60
         return f"Expire dans {h}h" if m == 0 else f"Expire dans {h}h{m:02d}"
     except Exception: return ""
 
 def deal_score(deal: dict) -> tuple[str, str]:
-    """Retourne (emoji, label) selon la remise : HOT / WARM / COOL."""
     d = deal.get("discount")
     if d and d >= 50: return ("🔥", "HOT")
     if d and d >= 30: return ("⚡", "WARM")
     return ("✅", "COOL")
 
 def deal_category(deal: dict) -> str:
-    """Catégorie thématique dominante du deal."""
     text = (deal.get("title", "") or "").lower()
     cats = [
         ("Cuisine", ["cuisine", "casserole", "poêle", "poele", "cafetière", "cafetiere", "robot cuiseur", "mixeur", "blender", "ustensile", "vaisselle", "four", "micro-onde", "friteuse", "airfryer", "bouilloire", "grille-pain"]),
@@ -302,11 +298,13 @@ def db_get_published(limit: int = 100) -> list[dict]:
     finally: conn.close()
 
 # ---------- HELPERS PANIER & KEEPA ----------
-def build_cart_url(asin: str, amazon_url: str = "") -> str:
+def build_cart_url(asin: str, amazon_url: str = "", ref: str = "") -> str:
+    """Lien 'Ajouter au panier' Amazon avec tag affiliation + ref tracking."""
     if not asin: return ""
     m = re.search(r"amazon\.([a-z.]+)", amazon_url or "")
     domain = f"amazon.{m.group(1)}" if m else "amazon.fr"
-    return f"https://www.{domain}/gp/aws/cart/add.html?ASIN.1={asin}&Quantity.1=1&tag={AFFILIATE_TAG}"
+    ref_param = f"&ref_={ref}" if ref else ""
+    return f"https://www.{domain}/gp/aws/cart/add.html?ASIN.1={asin}&Quantity.1=1&tag={AFFILIATE_TAG}{ref_param}"
 
 def build_keepa_url(asin: str, amazon_url: str = "") -> str:
     if not asin: return ""
@@ -337,15 +335,6 @@ def _truncate_text(draw, text, font, max_width):
     return text + "…"
 
 def create_deal_image(amazon_image_url: str, deal: dict, remaining_str: str = "") -> str | None:
-    """
-    Image composite v2:
-    - Bandeau orange (110px) : prix barré rouge + prix promo blanc + économie
-    - Bandeau bleu remise (encadré) : -X%
-    - Badge "✓ Vérifié FlashDeal" en haut à gauche
-    - Compte à rebours en bas du bandeau
-    - Image Amazon au centre
-    - Titre court en bas
-    """
     if not amazon_image_url: return None
     try:
         r = requests.get(amazon_image_url, timeout=10, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
@@ -354,7 +343,6 @@ def create_deal_image(amazon_image_url: str, deal: dict, remaining_str: str = ""
         img.thumbnail((800, 700), Image.LANCZOS)
         W, H = 800, 1000
         canvas = Image.new("RGB", (W, H), (255, 255, 255))
-        # Zone image : 800 x 700 à partir de y=180
         x = (W - img.width) // 2
         y = 180 + (700 - img.height) // 2
         canvas.paste(img, (x, y))
@@ -363,21 +351,17 @@ def create_deal_image(amazon_image_url: str, deal: dict, remaining_str: str = ""
         price = deal.get("price", "")
         old_price = deal.get("old_price", "")
         discount = deal.get("discount")
-        # ---------- BANDEAU TOP (180px) ----------
         draw.rectangle([0, 0, W, 180], fill=(255, 107, 53))
-        # Badge Vérifié en haut à gauche
         badge_text = "✓ Vérifié FlashDeal"
         font_badge = _get_font(20)
         bw = draw.textlength(badge_text, font=font_badge) + 24
         draw.rounded_rectangle([16, 12, 16 + bw, 46], radius=8, fill=(0, 0, 0))
         draw.text((28, 17), badge_text, font=font_badge, fill=(255, 255, 255))
-        # Compte à rebours en haut à droite
         if remaining_str:
             font_cd = _get_font(22)
             cd_w = draw.textlength(remaining_str, font=font_cd) + 20
             draw.rounded_rectangle([W - cd_w - 16, 12, W - 16, 46], radius=8, fill=(31, 111, 235))
             draw.text((W - cd_w - 6, 16), remaining_str, font=font_cd, fill=(255, 255, 255))
-        # Prix barré (à gauche, sous le badge)
         font_old = _get_font(26)
         font_promo = _get_font(48)
         font_econ = _get_font(22)
@@ -390,7 +374,6 @@ def create_deal_image(amazon_image_url: str, deal: dict, remaining_str: str = ""
             draw.line([(bbox[0], (bbox[1] + bbox[3]) // 2), (bbox[2], (bbox[1] + bbox[3]) // 2)], fill=(255, 0, 0), width=3)
         if price:
             draw.text((24, 95), f"{price} €", font=font_promo, fill=(255, 255, 255))
-        # Économie
         if old_price and price:
             try:
                 o = float(old_price.replace(",", "."))
@@ -400,7 +383,6 @@ def create_deal_image(amazon_image_url: str, deal: dict, remaining_str: str = ""
                     econ_text = f"Économisez {econ:.2f} €".replace(".", ",")
                     draw.text((24, 148), econ_text, font=font_econ, fill=(255, 255, 255))
             except ValueError: pass
-        # Encadré remise à droite
         if discount:
             box_w, box_h = 200, 80
             bx = W - box_w - 24
@@ -409,7 +391,6 @@ def create_deal_image(amazon_image_url: str, deal: dict, remaining_str: str = ""
             text = f"-{discount}%"
             tw = draw.textlength(text, font=font_discount)
             draw.text((bx + (box_w - tw) // 2, by + 16), text, font=font_discount, fill=(255, 255, 255))
-        # ---------- BANDEAU BAS (titre) ----------
         draw.rectangle([0, H - 120, W, H], fill=(255, 255, 255))
         font_title = _get_font_regular(26)
         title_short = _truncate_text(draw, title, font_title, W - 40)
@@ -542,7 +523,6 @@ class HealthHandler(BaseHTTPRequestHandler):
 
     def _serve_deals_page(self):
         deals = db_get_published(100)
-        # Filtres thématiques + score
         categories_set = sorted(set(deal_category(d) for d in deals))
         deals_html = ""
         if not deals:
@@ -557,7 +537,8 @@ class HealthHandler(BaseHTTPRequestHandler):
                 url = d.get("affiliate_url", "#")
                 asin = d.get("asin") or ""
                 amazon_url = d.get("amazon_url") or ""
-                cart_url = build_cart_url(asin, amazon_url)
+                cart_direct = build_cart_url(asin, amazon_url, ref="flashdeal_direct")
+                cart_add = build_cart_url(asin, amazon_url, ref="flashdeal_cart")
                 keepa_url = build_keepa_url(asin, amazon_url)
                 age_str = humanize_age(d.get("published_at"))
                 cat = deal_category(d)
@@ -572,9 +553,9 @@ class HealthHandler(BaseHTTPRequestHandler):
                         econ = float(old_price.replace(",", ".")) - float(price.replace(",", "."))
                         if econ > 0: econ_block = f'<span class="econ">💸 Économisez {econ:.2f} €</span>'.replace(".", ",")
                     except ValueError: pass
-                cart_btn = f'<a href="{cart_url}" target="_blank" rel="noopener" class="btn-cart">🛒 Ajouter au panier</a>' if cart_url else ""
+                buy_btn = f'<a href="{cart_direct}" target="_blank" rel="noopener" class="btn-buy">💳 Achat direct</a>' if cart_direct else ""
+                cart_btn = f'<a href="{cart_add}" target="_blank" rel="noopener" class="btn-cart">🛒 Ajouter au panier</a>' if cart_add else ""
                 keepa_btn = f'<a href="{keepa_url}" target="_blank" rel="noopener" class="btn-keepa">📊 Historique prix</a>' if keepa_url else ""
-                buy_btn = f'<a href="{url}" target="_blank" rel="noopener" class="btn-buy">🛒 Achat direct</a>'
                 deals_html += f"""
                 <div class="deal" data-cat="{cat}" data-score="{label}">
                     {f'<img src="{img}" alt="produit" loading="lazy">' if img else ''}
@@ -592,7 +573,6 @@ class HealthHandler(BaseHTTPRequestHandler):
                     </div>
                 </div>
                 """
-        # Filtres
         filter_btns = '<button class="filter-btn active" data-filter="all">Tous</button>'
         for cat in categories_set:
             filter_btns += f'<button class="filter-btn" data-filter="{cat}">{cat}</button>'
@@ -637,8 +617,8 @@ class HealthHandler(BaseHTTPRequestHandler):
     .btn-amazon, .btn-cart, .btn-keepa, .btn-buy {{ display: inline-block; padding: 10px 14px; border-radius: 8px; text-decoration: none; font-weight: bold; transition: background 0.2s; font-size: 0.9em; }}
     .btn-amazon {{ background: #ff9900; color: #111; }}
     .btn-amazon:hover {{ background: #e68a00; }}
-    .btn-buy {{ background: #22c55e; color: white; }}
-    .btn-buy:hover {{ background: #16a34a; }}
+    .btn-buy {{ background: #0066cc; color: white; }}
+    .btn-buy:hover {{ background: #0052a3; }}
     .btn-cart {{ background: #1d1d1f; color: white; }}
     .btn-cart:hover {{ background: #333; }}
     .btn-keepa {{ background: #2c7be5; color: white; }}
@@ -906,14 +886,17 @@ def build_caption(deal: dict) -> str:
 
 def build_keyboard(deal: dict) -> InlineKeyboardMarkup:
     buttons = [[InlineKeyboardButton("👀 Voir le deal", url=deal["affiliate_url"])]]
-    buttons.append([InlineKeyboardButton("🛒 Achat direct", url=deal["affiliate_url"])])
-    cart_url = build_cart_url(deal.get("asin", ""), deal.get("amazon_url", ""))
-    keepa_url = build_keepa_url(deal.get("asin", ""), deal.get("amazon_url", ""))
+    asin = deal.get("asin", "")
+    amazon_url = deal.get("amazon_url", "")
+    cart_direct = build_cart_url(asin, amazon_url, ref="flashdeal_direct")
+    cart_add = build_cart_url(asin, amazon_url, ref="flashdeal_cart")
+    if cart_direct:
+        buttons.append([InlineKeyboardButton("💳 Achat direct", url=cart_direct)])
+    keepa_url = build_keepa_url(asin, amazon_url)
     row3 = []
-    if cart_url: row3.append(InlineKeyboardButton("🛒 Ajouter au panier", url=cart_url))
+    if cart_add: row3.append(InlineKeyboardButton("🛒 Ajouter au panier", url=cart_add))
     if keepa_url: row3.append(InlineKeyboardButton("📊 Historique prix", url=keepa_url))
     if row3: buttons.append(row3)
-    # Bouton Partager (ouvre le partage natif Telegram)
     share_text = f"🔥 {deal['title'][:80]} — {deal.get('price','')} € {deal.get('affiliate_url','')}"
     buttons.append([InlineKeyboardButton("📤 Partager", url=f"https://t.me/share/url?url={deal.get('affiliate_url','')}&text={share_text}")])
     return InlineKeyboardMarkup(buttons)
@@ -1012,7 +995,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ig_status = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v1.2.0</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v1.2.1</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"📸 Instagram : {ig_status}\n"
@@ -1029,7 +1012,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/lancement — publie le post « Lancement officiel » + épingle\n"
         "/cancel — vide la file d'attente\n\n"
         "🤖 <b>Auto</b> : urgents immédiats, standards 8-10/12-14/18-20h, max 5/jour, validité 4h\n"
-        "🎯 <b>Nouveautés v1.2.0</b> : compte à rebours, avant/après, badge vérifié, partager, filtres, score HOT/WARM/COOL",
+        "🎯 <b>Nouveautés v1.2.1</b> : bouton 💳 Achat direct (Telegram + mini-site) + URLs différenciées avec ref_ tracking",
         parse_mode=ParseMode.HTML)
 
 async def cancel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1181,7 +1164,7 @@ async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
 # ---------- MAIN ----------
 def main():
     threading.Thread(target=run_health_server, daemon=True).start()
-    print("🤖 FlashDeal v1.2.0 en écoute...", flush=True)
+    print("🤖 FlashDeal v1.2.1 en écoute...", flush=True)
     db_init()
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_ok = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
