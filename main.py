@@ -111,7 +111,6 @@ def paris_today() -> date:
     return datetime.now(PARIS_TZ).date()
 
 def humanize_age(dt) -> str:
-    """Retourne 'il y a 2h', 'il y a 3j', etc."""
     if not dt:
         return ""
     try:
@@ -305,7 +304,6 @@ def db_save_published(deal: dict, image_url: str | None):
         conn.close()
 
 def db_get_published(limit: int = 50) -> list[dict]:
-    """Retourne uniquement les deals publiés dans les 7 derniers jours."""
     conn = db_connect()
     if not conn: return []
     try:
@@ -832,23 +830,69 @@ def scrape_dealabs_prices(url: str) -> tuple[str | None, str | None]:
         return extract_prices_from_text(text)
     except Exception: return None, None
 
-def get_amazon_og_image(amazon_url: str) -> str | None:
+def upgrade_amazon_image_url(url: str) -> str:
+    """Force l'URL Amazon en très haute résolution."""
+    if not url:
+        return url
+    for old in [
+        "._AC_UL320_", "._AC_UL300_", "._AC_UL500_", "._AC_UL600_",
+        "._AC_UL640_", "._AC_SL200_", "._AC_SL500_", "._AC_SL1000_",
+        "._SS40_", "._SS100_", "._SX300_", "._SY300_",
+        "._SX425_", "._SY425_", "._SX466_", "._SY466_",
+        "._SL300_", "._SL500_", "._SL1000_",
+    ]:
+        url = url.replace(old, "._AC_SL1500_")
+    return url
+
+def get_amazon_og_image(amazon_url: str, asin: str = "") -> str | None:
+    """Extraction d'image Amazon multi-niveaux (dynamic-image, landingImage, og:image, ASIN)."""
     try:
-        r = requests.get(amazon_url, timeout=10, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
-        if r.status_code != 200: return None
-        soup = BeautifulSoup(r.text, "lxml")
-        og = soup.find("meta", attrs={"property": "og:image"})
-        if og and og.get("content"):
-            url = og["content"]
-            for old in [
-                "._AC_UL320_", "._AC_UL300_", "._AC_UL500_", "._AC_UL600_",
-                "._AC_UL640_", "._AC_SL200_", "._AC_SL500_", "._AC_SL1000_",
-                "._SS40_", "._SS100_", "._SX300_", "._SY300_",
-                "._SX425_", "._SY425_", "._SX466_", "._SY466_",
-            ]:
-                url = url.replace(old, "._AC_SL1500_")
-            return url
-    except Exception: return None
+        r = requests.get(
+            amazon_url, timeout=12,
+            headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
+                "Accept-Language": "fr-FR,fr;q=0.9,en;q=0.8",
+            }
+        )
+        if r.status_code == 200:
+            text = r.text
+            # 1. data-a-dynamic-image JSON (contient toutes les tailles)
+            dyn_match = re.search(r'data-a-dynamic-image="([^"]+)"', text)
+            if dyn_match:
+                try:
+                    dyn_json = html.unescape(dyn_match.group(1))
+                    data = json.loads(dyn_json)
+                    if data:
+                        # Prendre l'image avec la plus grande résolution (dernière dimension)
+                        best_url = None
+                        best_size = 0
+                        for u, dims in data.items():
+                            try:
+                                size = max(dims) if isinstance(dims, list) else 0
+                                if size > best_size:
+                                    best_size = size
+                                    best_url = u
+                            except Exception:
+                                continue
+                        if best_url:
+                            return upgrade_amazon_image_url(best_url)
+                except Exception:
+                    pass
+            # 2. #landingImage
+            soup = BeautifulSoup(text, "lxml")
+            landing = soup.find("img", id="landingImage")
+            if landing and landing.get("src"):
+                return upgrade_amazon_image_url(landing["src"])
+            # 3. og:image
+            og = soup.find("meta", attrs={"property": "og:image"})
+            if og and og.get("content"):
+                return upgrade_amazon_image_url(og["content"])
+    except Exception as e:
+        print(f"⚠️ get_amazon_og_image : {e}", flush=True)
+
+    # 4. Fallback ASIN
+    if asin:
+        return f"https://images-na.ssl-images-amazon.com/images/P/{asin}.01.LZZZZZZZ.jpg"
     return None
 
 def get_entry_image(entry) -> str | None:
@@ -969,7 +1013,7 @@ def parse_feed(url: str, stats: dict | None = None) -> list[dict]:
                 if o > n: discount = round((1 - n / o) * 100)
             except ValueError: pass
 
-        image_url = get_amazon_og_image(amazon_url) or get_entry_image(entry)
+        image_url = get_amazon_og_image(amazon_url, asin=asin) or get_entry_image(entry)
 
         deal = {
             "id": deal_id, "title": entry.get("title", "Deal Amazon"),
@@ -1024,7 +1068,7 @@ async def send_deal_to_moderation(context: ContextTypes.DEFAULT_TYPE, deal: dict
     ]])
     prefix = "⚡ <b>DEAL URGENT</b>\n\n" if urgent else "🆕 <b>Deal en attente</b>\n\n"
     caption = prefix + build_caption(deal)
-    image = deal.get("image_url") or get_amazon_og_image(deal["amazon_url"])
+    image = deal.get("image_url") or get_amazon_og_image(deal["amazon_url"], asin=deal.get("asin", ""))
     try:
         if image:
             msg = await context.bot.send_photo(chat_id=MOD_GROUP_ID, photo=image, caption=caption,
@@ -1042,7 +1086,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ig_status = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v0.9.8</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v0.9.9</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"📸 Instagram : {ig_status}\n"
@@ -1156,7 +1200,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     deal = pending["deal"]; is_urg = pending["is_urgent"]
     if action == "pub":
         caption = build_caption(deal)
-        image = deal.get("image_url") or get_amazon_og_image(deal["amazon_url"])
+        image = deal.get("image_url") or get_amazon_og_image(deal["amazon_url"], asin=deal.get("asin", ""))
         try:
             if image:
                 await context.bot.send_photo(chat_id=CHANNEL_ID, photo=image, caption=caption,
@@ -1218,7 +1262,7 @@ async def flush_night_deals(context: ContextTypes.DEFAULT_TYPE):
                 InlineKeyboardButton("❌ Rejeter", callback_data=f"rej:{uid}"),
             ]])
             caption = "⚡ <b>DEAL URGENT (nuit)</b>\n\n" + build_caption(deal)
-            image = deal.get("image_url") or get_amazon_og_image(deal["amazon_url"])
+            image = deal.get("image_url") or get_amazon_og_image(deal["amazon_url"], asin=deal.get("asin", ""))
             try:
                 if image:
                     msg = await context.bot.send_photo(chat_id=MOD_GROUP_ID, photo=image, caption=caption,
@@ -1255,7 +1299,7 @@ async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
 # ---------- MAIN ----------
 def main():
     threading.Thread(target=run_health_server, daemon=True).start()
-    print("🤖 FlashDeal v0.9.8 en écoute...", flush=True)
+    print("🤖 FlashDeal v0.9.9 en écoute...", flush=True)
     db_init()
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_ok = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
