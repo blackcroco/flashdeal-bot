@@ -41,7 +41,7 @@ SCAN_INTERVAL = int(os.getenv("SCAN_INTERVAL", "1800"))
 DATABASE_URL  = os.getenv("DATABASE_URL")
 IG_USER_ID    = os.getenv("IG_USER_ID", "")
 IG_ACCESS_TOKEN = os.getenv("IG_ACCESS_TOKEN", "")
-IG_GRAPH_URL  = "https://graph.instagram.com/v21.0"
+IG_GRAPH_URL  = "https://graph.facebook.com/v21.0"
 FB_PAGE_ID    = os.getenv("FB_PAGE_ID", "")
 FB_PAGE_TOKEN = os.getenv("FB_PAGE_TOKEN", "")
 FB_GRAPH_URL  = "https://graph.facebook.com/v21.0"
@@ -1106,7 +1106,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ig_status = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v1.0.1</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v1.0.2</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"📸 Instagram : {ig_status}\n"
@@ -1319,7 +1319,7 @@ async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
 # ---------- MAIN ----------
 def main():
     threading.Thread(target=run_health_server, daemon=True).start()
-    print("🤖 FlashDeal v1.0.1 en écoute...", flush=True)
+    print("🤖 FlashDeal v1.0.2 en écoute...", flush=True)
     db_init()
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_ok = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
