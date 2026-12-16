@@ -454,9 +454,9 @@ def publish_to_facebook(deal: dict, image_url: str | None) -> bool:
 # ---------- SERVEUR HTTP ----------
 class HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self):
-        # Redirection WebView Instagram / Facebook vers /deals
         ua = self.headers.get("User-Agent", "") or ""
-        if any(x in ua for x in ("Instagram", "FBAN", "FBAV", "FB_IAB")) and self.path == "/":
+        # Redirection universelle vers /deals (sauf UptimeRobot)
+        if self.path == "/" and "UptimeRobot" not in ua:
             self.send_response(302)
             self.send_header("Location", "/deals")
             self.end_headers()
@@ -1113,7 +1113,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ig_status = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v1.0.3</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v1.0.4</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"📸 Instagram : {ig_status}\n"
@@ -1326,7 +1326,7 @@ async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
 # ---------- MAIN ----------
 def main():
     threading.Thread(target=run_health_server, daemon=True).start()
-    print("🤖 FlashDeal v1.0.3 en écoute...", flush=True)
+    print("🤖 FlashDeal v1.0.4 en écoute...", flush=True)
     db_init()
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_ok = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
