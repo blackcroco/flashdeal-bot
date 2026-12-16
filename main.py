@@ -52,7 +52,8 @@ TELEGRAM_URL  = "https://t.me/FlashDealFr"
 FACEBOOK_URL  = "https://www.facebook.com/share/1CYYxkb98K/"
 INSTAGRAM_URL = "https://www.instagram.com/flashdeal.officiel"
 
-LOGO_URL = "https://raw.githubusercontent.com/blackcroco/flashdeal-bot/main/IMG_20261214_113559_632.jpg"
+LOGO_URL   = "https://raw.githubusercontent.com/blackcroco/flashdeal-bot/main/IMG_20261214_113559_632.jpg"
+BANNER_URL = "https://raw.githubusercontent.com/blackcroco/flashdeal-bot/main/Banner.jpg"
 
 # ---------- SOURCES RSS ----------
 RSS_URLS = [
@@ -540,6 +541,11 @@ class HealthHandler(BaseHTTPRequestHandler):
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>FlashDeal — Bons plans</title>
+<meta property="og:title" content="FlashDeal — Bons plans Amazon">
+<meta property="og:description" content="Maison • Cuisine • Beauté • Électroménager — Les meilleurs bons plans vérifiés chaque jour.">
+<meta property="og:image" content="{BANNER_URL}">
+<meta property="og:url" content="{SITE_URL}">
+<meta property="og:type" content="website">
 <link rel="icon" href="{LOGO_URL}">
 <style>
     * {{ box-sizing: border-box; margin: 0; padding: 0; }}
@@ -565,8 +571,28 @@ class HealthHandler(BaseHTTPRequestHandler):
         padding: 5px;
         box-shadow: 0 4px 12px rgba(0,0,0,0.15);
     }}
-    header h1 {{ font-size: 1.8em; margin-bottom: 5px; }}
-    header p {{ font-size: 0.9em; opacity: 0.95; }}
+    header h1 {{
+        font-size: 1.8em;
+        margin-bottom: 5px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+    }}
+    header h1 .bolt {{
+        font-size: 1.2em;
+        filter: drop-shadow(0 0 6px rgba(255,255,0,0.7));
+    }}
+    header .niche {{
+        font-size: 0.9em;
+        opacity: 0.95;
+        margin-bottom: 4px;
+    }}
+    header p.tagline {{
+        font-size: 0.85em;
+        opacity: 0.95;
+        font-style: italic;
+    }}
     .container {{ max-width: 800px; margin: 20px auto; padding: 0 15px; }}
     .deal {{
         background: white;
@@ -647,8 +673,9 @@ class HealthHandler(BaseHTTPRequestHandler):
 <body>
     <header>
         <img src="{LOGO_URL}" alt="FlashDeal Logo" class="logo">
-        <h1>FlashDeal</h1>
-        <p>Les meilleurs bons plans, vérifiés chaque jour</p>
+        <h1><span class="bolt">⚡</span><span>FlashDeal</span><span class="bolt">⚡</span></h1>
+        <div class="niche">Maison • Cuisine • Beauté • Électroménager</div>
+        <p class="tagline">Les meilleurs bons plans, vérifiés chaque jour.</p>
     </header>
     <div class="container">
         {deals_html}
@@ -831,7 +858,6 @@ def scrape_dealabs_prices(url: str) -> tuple[str | None, str | None]:
     except Exception: return None, None
 
 def upgrade_amazon_image_url(url: str) -> str:
-    """Force l'URL Amazon en très haute résolution."""
     if not url:
         return url
     for old in [
@@ -845,7 +871,6 @@ def upgrade_amazon_image_url(url: str) -> str:
     return url
 
 def get_amazon_og_image(amazon_url: str, asin: str = "") -> str | None:
-    """Extraction d'image Amazon multi-niveaux (dynamic-image, landingImage, og:image, ASIN)."""
     try:
         r = requests.get(
             amazon_url, timeout=12,
@@ -856,14 +881,12 @@ def get_amazon_og_image(amazon_url: str, asin: str = "") -> str | None:
         )
         if r.status_code == 200:
             text = r.text
-            # 1. data-a-dynamic-image JSON (contient toutes les tailles)
             dyn_match = re.search(r'data-a-dynamic-image="([^"]+)"', text)
             if dyn_match:
                 try:
                     dyn_json = html.unescape(dyn_match.group(1))
                     data = json.loads(dyn_json)
                     if data:
-                        # Prendre l'image avec la plus grande résolution (dernière dimension)
                         best_url = None
                         best_size = 0
                         for u, dims in data.items():
@@ -878,19 +901,16 @@ def get_amazon_og_image(amazon_url: str, asin: str = "") -> str | None:
                             return upgrade_amazon_image_url(best_url)
                 except Exception:
                     pass
-            # 2. #landingImage
             soup = BeautifulSoup(text, "lxml")
             landing = soup.find("img", id="landingImage")
             if landing and landing.get("src"):
                 return upgrade_amazon_image_url(landing["src"])
-            # 3. og:image
             og = soup.find("meta", attrs={"property": "og:image"})
             if og and og.get("content"):
                 return upgrade_amazon_image_url(og["content"])
     except Exception as e:
         print(f"⚠️ get_amazon_og_image : {e}", flush=True)
 
-    # 4. Fallback ASIN
     if asin:
         return f"https://images-na.ssl-images-amazon.com/images/P/{asin}.01.LZZZZZZZ.jpg"
     return None
@@ -1086,7 +1106,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ig_status = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v0.9.9</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v1.0.1</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"📸 Instagram : {ig_status}\n"
@@ -1299,7 +1319,7 @@ async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
 # ---------- MAIN ----------
 def main():
     threading.Thread(target=run_health_server, daemon=True).start()
-    print("🤖 FlashDeal v0.9.9 en écoute...", flush=True)
+    print("🤖 FlashDeal v1.0.1 en écoute...", flush=True)
     db_init()
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_ok = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
