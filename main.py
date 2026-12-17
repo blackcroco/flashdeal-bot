@@ -22,12 +22,14 @@ from telegram import (
     Update,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
+    ChatMemberUpdated,
 )
 from telegram.constants import ParseMode
 from telegram.ext import (
     ApplicationBuilder,
     CommandHandler,
     CallbackQueryHandler,
+    ChatMemberHandler,
     ContextTypes,
 )
 
@@ -289,6 +291,8 @@ def db_init():
             cur.execute("""CREATE TABLE IF NOT EXISTS pending_deals (uid TEXT PRIMARY KEY, deal_data JSONB NOT NULL, created_at TIMESTAMP DEFAULT NOW(), is_urgent BOOLEAN DEFAULT FALSE, message_id BIGINT)""")
             cur.execute("""CREATE TABLE IF NOT EXISTS published_deals (id SERIAL PRIMARY KEY, deal_id TEXT UNIQUE, title TEXT NOT NULL, price TEXT, old_price TEXT, discount INTEGER, affiliate_url TEXT NOT NULL, amazon_url TEXT, asin TEXT, image_url TEXT, published_at TIMESTAMP DEFAULT NOW())""")
             cur.execute("""CREATE INDEX IF NOT EXISTS idx_published_at ON published_deals(published_at DESC)""")
+            cur.execute("""CREATE TABLE IF NOT EXISTS click_stats (id SERIAL PRIMARY KEY, deal_id TEXT NOT NULL, button_type TEXT NOT NULL, clicked_at TIMESTAMP DEFAULT NOW())""")
+            cur.execute("""CREATE INDEX IF NOT EXISTS idx_click_deal ON click_stats(deal_id)""")
         conn.commit()
         print("✅ Tables Neon prêtes", flush=True)
     except Exception as e: print(f"⚠️ Erreur init Neon : {e}", flush=True)
@@ -410,6 +414,62 @@ def db_get_published(limit: int = 100) -> list[dict]:
             return [{"deal_id": r[0], "title": r[1], "price": r[2], "old_price": r[3], "discount": r[4], "affiliate_url": r[5], "amazon_url": r[6], "asin": r[7], "image_url": r[8], "published_at": r[9]} for r in rows]
     except Exception as e:
         print(f"⚠️ db_get_published : {e}", flush=True); return []
+    finally: conn.close()
+
+def db_record_click(deal_id: str, button_type: str):
+    conn = db_connect()
+    if not conn: return
+    try:
+        with conn.cursor() as cur:
+            cur.execute("INSERT INTO click_stats (deal_id, button_type) VALUES (%s, %s)", (deal_id, button_type))
+        conn.commit()
+    except Exception as e:
+        print(f"⚠️ db_record_click : {e}", flush=True)
+    finally: conn.close()
+
+def db_get_click_stats() -> list[dict]:
+    conn = db_connect()
+    if not conn: return []
+    try:
+        with conn.cursor() as cur:
+            cur.execute("""
+                SELECT p.deal_id, p.title,
+                    COALESCE(SUM(CASE WHEN c.button_type='voir' THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN c.button_type='achat' THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN c.button_type='panier' THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN c.button_type='historique' THEN 1 ELSE 0 END), 0)
+                FROM published_deals p
+                LEFT JOIN click_stats c ON c.deal_id = p.deal_id
+                GROUP BY p.deal_id, p.title
+                ORDER BY p.published_at DESC
+                LIMIT 20
+            """)
+            rows = cur.fetchall()
+            return [{"deal_id": r[0], "title": r[1], "voir": r[2], "achat": r[3], "panier": r[4], "historique": r[5]} for r in rows]
+    except Exception as e:
+        print(f"⚠️ db_get_click_stats : {e}", flush=True); return []
+    finally: conn.close()
+
+def db_get_url_for_click(deal_id: str, button_type: str) -> str | None:
+    conn = db_connect()
+    if not conn: return None
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT affiliate_url, amazon_url, asin FROM published_deals WHERE deal_id = %s", (deal_id,))
+            row = cur.fetchone()
+            if not row: return None
+            affiliate_url, amazon_url, asin = row
+            if button_type == "voir":
+                return affiliate_url
+            if button_type == "achat":
+                return build_cart_url(asin or "", amazon_url or "", ref="flashdeal_direct")
+            if button_type == "panier":
+                return build_cart_url(asin or "", amazon_url or "", ref="flashdeal_cart")
+            if button_type == "historique":
+                return build_keepa_url(asin or "", amazon_url or "")
+            return affiliate_url
+    except Exception:
+        return None
     finally: conn.close()
 
 # ---------- HELPERS PANIER & KEEPA ----------
@@ -597,7 +657,7 @@ def publish_to_facebook(deal: dict, image_url: str | None) -> bool:
     except Exception as e:
         print(f"⚠️ Exception Facebook : {e}", flush=True); return False
 
-# ---------- SERVEUR HTTP (v1.2.19) ----------
+# ---------- SERVEUR HTTP (v1.2.20) ----------
 class HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         ua = self.headers.get("User-Agent", "") or ""
@@ -606,6 +666,21 @@ class HealthHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "text/plain")
             self.end_headers()
             self.wfile.write(b"FlashDeal bot is alive")
+            return
+        # Redirection tracking : /r/{deal_id}/{button}
+        if self.path.startswith("/r/"):
+            parts = self.path.strip("/").split("/")
+            if len(parts) >= 3:
+                _, deal_id, button_type = parts[0], parts[1], parts[2]
+                target = db_get_url_for_click(deal_id, button_type)
+                if target:
+                    db_record_click(deal_id, button_type)
+                    self.send_response(302)
+                    self.send_header("Location", target)
+                    self.end_headers()
+                    return
+            self.send_response(404)
+            self.end_headers()
             return
         self._serve_deals_page()
 
@@ -622,6 +697,41 @@ class HealthHandler(BaseHTTPRequestHandler):
         deals = db_get_published(100)
         categories_set = sorted(set(deal_category(d) for d in deals))
         deals_count = len(deals)
+        deal_du_jour = None
+        if deals:
+            with_discount = [d for d in deals if d.get("discount") and d["discount"] > 0]
+            if with_discount:
+                deal_du_jour = max(with_discount, key=lambda d: d["discount"])
+            else:
+                deal_du_jour = deals[0]
+
+        bandeau_html = ""
+        if deal_du_jour:
+            bd = deal_du_jour
+            bd_img = bd.get("image_url") or ""
+            bd_title = html.escape(bd.get("title", ""))
+            bd_price = bd.get("price") or ""
+            bd_old = bd.get("old_price") or ""
+            bd_disc = bd.get("discount") or 0
+            bd_url = f"/r/{bd['deal_id']}/voir"
+            bd_thumb = f'<img src="{bd_img}" alt="deal du jour" class="bd-img">' if bd_img else ''
+            bd_old_html = f'<span class="bd-old">{bd_old} €</span>' if bd_old else ''
+            bd_disc_html = f'<span class="bd-disc">-{bd_disc}%</span>' if bd_disc else ''
+            bandeau_html = f"""
+            <a href="{bd_url}" class="bandeau-deal-jour">
+                {bd_thumb}
+                <div class="bd-middle">
+                    <span class="bd-badge">🔥 DEAL DU JOUR</span>
+                    <div class="bd-title">{bd_title}</div>
+                </div>
+                <div class="bd-right">
+                    {bd_old_html}
+                    <span class="bd-price">{bd_price} €</span>
+                    {bd_disc_html}
+                </div>
+            </a>
+            """
+
         deals_html = ""
         if not deals:
             deals_html = '<div class="empty"><p>🔥 Aucun deal publié pour l\'instant.</p><p>Revenez dans quelques heures !</p></div>'
@@ -632,12 +742,11 @@ class HealthHandler(BaseHTTPRequestHandler):
                 price = d.get("price") or ""
                 old_price = d.get("old_price") or ""
                 discount = d.get("discount")
-                url = d.get("affiliate_url", "#")
-                asin = d.get("asin") or ""
-                amazon_url = d.get("amazon_url") or ""
-                cart_direct = build_cart_url(asin, amazon_url, ref="flashdeal_direct")
-                cart_add = build_cart_url(asin, amazon_url, ref="flashdeal_cart")
-                keepa_url = build_keepa_url(asin, amazon_url)
+                deal_id = d.get("deal_id", "")
+                url = f"/r/{deal_id}/voir" if deal_id else d.get("affiliate_url", "#")
+                cart_direct = f"/r/{deal_id}/achat" if deal_id else ""
+                cart_add = f"/r/{deal_id}/panier" if deal_id else ""
+                keepa_url = f"/r/{deal_id}/historique" if deal_id else ""
                 age_str = humanize_age(d.get("published_at"))
                 cat = deal_category(d)
                 emoji, label = deal_score(d)
@@ -730,6 +839,15 @@ class HealthHandler(BaseHTTPRequestHandler):
     .filters {{ display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }}
     .filter-btn {{ padding: 6px 14px; border-radius: 20px; border: 1px solid #ddd; background: white; color: #555; font-size: 13px; cursor: pointer; }}
     .filter-btn.active {{ background: #ff6b35; color: white; border-color: #ff6b35; }}
+    .bandeau-deal-jour {{ display: flex; align-items: center; gap: 12px; background: #f5f5f7; border-left: 4px solid #ff6b35; border-radius: 12px; padding: 12px 14px; margin-bottom: 14px; text-decoration: none; color: inherit; }}
+    .bd-img {{ width: 64px; height: 64px; object-fit: contain; background: white; border-radius: 10px; padding: 4px; flex-shrink: 0; }}
+    .bd-middle {{ flex: 1; min-width: 0; }}
+    .bd-badge {{ display: inline-block; background: #ff6b35; color: white; font-size: 11px; font-weight: bold; padding: 2px 8px; border-radius: 10px; margin-bottom: 4px; }}
+    .bd-title {{ font-size: 15px; font-weight: bold; color: #1d1d1f; line-height: 1.2; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }}
+    .bd-right {{ text-align: right; flex-shrink: 0; }}
+    .bd-old {{ display: block; color: #999; font-size: 12px; text-decoration: line-through; }}
+    .bd-price {{ display: block; color: #e63946; font-size: 22px; font-weight: bold; line-height: 1.1; }}
+    .bd-disc {{ display: inline-block; background: #e63946; color: white; font-size: 12px; font-weight: bold; padding: 2px 8px; border-radius: 8px; margin-top: 2px; }}
     .deal {{ background: white; border-radius: 16px; overflow: hidden; margin-bottom: 20px; box-shadow: 0 4px 16px rgba(0,0,0,0.06); border: 1px solid #eee; display: flex; flex-direction: column; }}
     .deal-img {{ width: 100%; height: 280px; object-fit: cover; background: #fafafa; cursor: zoom-in; }}
     .deal-body {{ padding: 14px; }}
@@ -793,6 +911,7 @@ class HealthHandler(BaseHTTPRequestHandler):
                 <option value="price-desc">Prix décroissant</option>
             </select>
         </div>
+        {bandeau_html}
         <div class="filters">{filter_btns}</div>
         <div id="dealsList">{deals_html}</div>
     </div>
@@ -1229,24 +1348,37 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ig_status = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v1.2.19</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v1.2.20</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"📸 Instagram : {ig_status}\n"
         f"📘 Facebook : {fb_status}\n"
         f"📡 Sources : {len(RSS_URLS)} flux\n\n"
-        f"/scan — scanner maintenant\n/test — test complet\n/cancel — vider la file\n/help — aide",
+        f"/scan — scanner maintenant\n/stats — statistiques clics\n/test — test complet\n/cancel — vider la file\n/help — aide",
         parse_mode=ParseMode.HTML)
 
 async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         "📖 <b>Commandes</b>\n\n"
         "/scan — scanne tous les flux RSS (+ diagnostic, force l'envoi)\n"
+        "/stats — statistiques des clics (admin uniquement)\n"
         "/test — test complet sur Telegram + Facebook + Instagram\n"
         "/cancel — vide la file d'attente\n\n"
         "🤖 <b>Auto</b> : urgents immédiats, standards 8-10/12-14/18-20h, max 5/jour, validité 12h\n"
-        "🎯 <b>v1.2.19</b> : 12h validité + countdown JS + Offre limitée + 4 niches",
+        "🎯 <b>v1.2.20</b> : bandeau Deal du jour + compteur de clics + /stats + message de bienvenue",
         parse_mode=ParseMode.HTML)
+
+async def stats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != OWNER_ID:
+        await update.message.reply_text("⛔ Réservé au propriétaire."); return
+    stats = db_get_click_stats()
+    if not stats:
+        await update.message.reply_text("📊 Aucune statistique pour l'instant."); return
+    lines = ["📊 <b>Statistiques des clics</b>\n"]
+    for s in stats:
+        title = html.escape(s["title"][:40])
+        lines.append(f"<b>{title}</b>\n  👀 Voir: {s['voir']} | 💳 Achat: {s['achat']} | 🛒 Panier: {s['panier']} | 📊 Histo: {s['historique']}\n")
+    await update.message.reply_text("\n".join(lines), parse_mode=ParseMode.HTML)
 
 async def cancel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != OWNER_ID: return
@@ -1378,6 +1510,38 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         try: await query.message.delete()
         except Exception: pass
 
+# ---------- MESSAGE DE BIENVENUE ----------
+WELCOME_TEXT = (
+    "👋 <b>Bienvenue sur FlashDeal !</b>\n\n"
+    "⚡ Les meilleurs bons plans Amazon France, vérifiés chaque jour.\n\n"
+    "🏠 Maison • 🍳 Cuisine • 💄 Beauté • 🎨 Déco\n\n"
+    "📅 Chaque jour :\n"
+    "✅ Deals vérifiés à la main\n"
+    "💰 Prix en temps réel\n"
+    "📌 Liens affiliés Amazon\n\n"
+    "🌐 Tous nos deals : " + SITE_URL + "\n"
+    "📸 Instagram : @flashdeal.officiel\n"
+    "📢 Telegram : @FlashDealFr\n\n"
+    "🔔 Active les notifications pour ne rater aucun deal !"
+)
+
+async def on_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    try:
+        cm = update.chat_member
+        if not cm: return
+        old_status = cm.old_chat_member.status
+        new_status = cm.new_chat_member.status
+        user = cm.new_chat_member.user
+        if user.is_bot: return
+        if old_status in ("left", "kicked") and new_status == "member":
+            try:
+                await context.bot.send_message(chat_id=user.id, text=WELCOME_TEXT, parse_mode=ParseMode.HTML)
+                print(f"👋 Bienvenue DM envoyé à {user.first_name} ({user.id})", flush=True)
+            except Exception as e:
+                print(f"⚠️ Bienvenue DM échoué pour {user.id} : {e}", flush=True)
+    except Exception as e:
+        print(f"⚠️ on_chat_member : {e}", flush=True)
+
 # ---------- JOBS ----------
 async def auto_scan_job(context: ContextTypes.DEFAULT_TYPE):
     print("⏰ AUTO-SCAN démarré", flush=True)
@@ -1430,7 +1594,7 @@ async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
 # ---------- MAIN ----------
 def main():
     threading.Thread(target=run_health_server, daemon=True).start()
-    print("🤖 FlashDeal v1.2.19 en écoute...", flush=True)
+    print("🤖 FlashDeal v1.2.20 en écoute...", flush=True)
     db_init()
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_ok = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
@@ -1442,10 +1606,12 @@ def main():
     app = ApplicationBuilder().token(TOKEN).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("help", help_cmd))
+    app.add_handler(CommandHandler("stats", stats_cmd))
     app.add_handler(CommandHandler("scan", scan_cmd))
     app.add_handler(CommandHandler("test", test_cmd))
     app.add_handler(CommandHandler("cancel", cancel_cmd))
     app.add_handler(CallbackQueryHandler(on_callback))
+    app.add_handler(ChatMemberHandler(on_chat_member, ChatMemberHandler.CHAT_MEMBER))
     if app.job_queue:
         app.job_queue.run_repeating(auto_scan_job, interval=SCAN_INTERVAL, first=10)
         app.job_queue.run_repeating(expire_job, interval=900, first=60)
