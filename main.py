@@ -61,6 +61,10 @@ BANNER_URL = "https://raw.githubusercontent.com/blackcroco/flashdeal-bot/main/Ba
 RSS_URLS = [
     os.getenv("RSS_URL", "https://www.dealabs.com/rss/nouveaux"),
     "https://www.dealabs.com/rss/tendance",
+    "https://www.dealabs.com/rss/groupe/maison-jardin",
+    "https://www.dealabs.com/rss/groupe/hygiene-sante-cosmetiques",
+    "https://www.dealabs.com/rss/groupe/alimentation-boissons",
+    "https://www.dealabs.com/rss/groupe/informatique",
 ]
 
 NICHE_KEYWORDS = [
@@ -87,7 +91,6 @@ BLACKLIST_KEYWORDS = [
     "xbox", "nintendo", "switch", "gta", "call of duty", "fifa", "jeu pc",
     "jeu switch", "jeu xbox", "jeu playstation",
     "film", "série tv", "coffret collector",
-    # v1.2.12 : blacklist high-tech / gaming
     "alienware", "pc portable", "ordinateur portable", "laptop", "chromebook",
     "pc gamer", "pc gaming", "gaming", "gamer", "souris gamer", "clavier gamer",
     "casque gamer", "écran gamer", "ecran gamer", "carte graphique", "processeur",
@@ -102,7 +105,7 @@ URGENT_KEYWORDS = [
     "jusqu'à épuisement", "vente flash", "prix cassé", "prix casse",
 ]
 
-# ---------- HASHTAGS DYNAMIQUES (v1.2.10) ----------
+# ---------- HASHTAGS DYNAMIQUES ----------
 PRODUCT_HASHTAGS = [
     (["friteuse", "airfryer", "air fryer"], "#friteusesanshuile"),
     (["cafetière", "cafetiere", "machine à café"], "#cafetiere"),
@@ -248,9 +251,11 @@ def time_remaining(published_at) -> str:
 
 def deal_score(deal: dict) -> tuple[str, str]:
     d = deal.get("discount")
-    if d and d >= 50: return ("🔥", "HOT")
-    if d and d >= 30: return ("⚡", "WARM")
-    return ("✅", "COOL")
+    if d and d >= 50: return ("🚨", "VENTE FLASH")
+    if d and d >= 30: return ("💥", "TOP DEAL")
+    if d and d >= 15: return ("🔥", "GROSSE PROMO")
+    if d and d >= 5:  return ("⚡", "BON PLAN")
+    return ("⚠️", "PRIX CASSÉ")
 
 def deal_category(deal: dict) -> str:
     text = (deal.get("title", "") or "").lower()
@@ -579,7 +584,7 @@ def publish_to_facebook(deal: dict, image_url: str | None) -> bool:
     except Exception as e:
         print(f"⚠️ Exception Facebook : {e}", flush=True); return False
 
-# ---------- SERVEUR HTTP (v1.2.12) ----------
+# ---------- SERVEUR HTTP (v1.2.14) ----------
 class HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         ua = self.headers.get("User-Agent", "") or ""
@@ -647,11 +652,12 @@ class HealthHandler(BaseHTTPRequestHandler):
                 buy_btn = f'<a href="{cart_direct}" target="_blank" rel="noopener" class="btn-buy">💳 Achat direct</a>' if cart_direct else ""
                 cart_btn = f'<a href="{cart_add}" target="_blank" rel="noopener" class="btn-cart">🛒 Ajouter au panier</a>' if cart_add else ""
                 keepa_btn = f'<a href="{keepa_url}" target="_blank" rel="noopener" class="btn-keepa">📊 Historique prix</a>' if keepa_url else ""
+                label_class = label.lower().replace(" ", "-").replace("é", "e").replace("è", "e").replace("ê", "e").replace("à", "a")
                 deals_html += f"""
                 <div class="deal" data-cat="{cat}" data-title="{title.lower()}" data-discount="{discount_val}" data-price="{price_val}" data-ts="{published_ts}">
                     {img_tag}
                     <div class="deal-body">
-                        <div class="deal-badges"><span class="badge-cat">{cat}</span><span class="badge-score">{emoji} {label}</span></div>
+                        <div class="deal-badges"><span class="badge-cat">{cat}</span><span class="badge-score score-{label_class}">{emoji} {label}</span></div>
                         <h2>{title}</h2>
                         <div class="price-row">{old_block} {price_block} {econ_block}</div>
                         <div class="btn-row">
@@ -707,7 +713,12 @@ class HealthHandler(BaseHTTPRequestHandler):
     .deal-img {{ width: 100%; height: 280px; object-fit: cover; background: #fafafa; cursor: zoom-in; }}
     .deal-body {{ padding: 14px; }}
     .deal-badges {{ display: flex; gap: 8px; margin-bottom: 8px; }}
-    .badge-score {{ background: #fff3e0; color: #e65100; padding: 3px 10px; border-radius: 12px; font-size: 12px; font-weight: bold; }}
+    .badge-score {{ padding: 3px 10px; border-radius: 12px; font-size: 12px; font-weight: bold; background: #f5f5f7; color: #555; }}
+    .badge-score.score-vente-flash {{ background: #fee2e2; color: #b91c1c; }}
+    .badge-score.score-top-deal {{ background: #fed7aa; color: #c2410c; }}
+    .badge-score.score-grosse-promo {{ background: #fef3c7; color: #92400e; }}
+    .badge-score.score-bon-plan {{ background: #e0f2fe; color: #075985; }}
+    .badge-score.score-prix-casse {{ background: #f3f4f6; color: #374151; }}
     .badge-cat {{ background: #e3f2fd; color: #1565c0; padding: 3px 10px; border-radius: 12px; font-size: 12px; font-weight: bold; }}
     .deal h2 {{ font-size: 1.05em; margin-bottom: 10px; color: #1d1d1f; }}
     .price-row {{ margin-bottom: 12px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }}
@@ -1174,7 +1185,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ig_status = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v1.2.12</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v1.2.14</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"📸 Instagram : {ig_status}\n"
@@ -1190,7 +1201,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/test — test complet sur Telegram + Facebook + Instagram\n"
         "/cancel — vide la file d'attente\n\n"
         "🤖 <b>Auto</b> : urgents immédiats, standards 8-10/12-14/18-20h, max 5/jour, validité 4h\n"
-        "🎯 <b>v1.2.12</b> : 🌐 + lien Amazon cliquable + blacklist high-tech",
+        "🎯 <b>v1.2.14</b> : badges agressifs + 6 flux RSS",
         parse_mode=ParseMode.HTML)
 
 async def cancel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1376,7 +1387,7 @@ async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
 # ---------- MAIN ----------
 def main():
     threading.Thread(target=run_health_server, daemon=True).start()
-    print("🤖 FlashDeal v1.2.12 en écoute...", flush=True)
+    print("🤖 FlashDeal v1.2.14 en écoute...", flush=True)
     db_init()
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_ok = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
