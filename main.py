@@ -499,7 +499,7 @@ def publish_to_facebook_banner(caption: str) -> bool:
     except Exception as e:
         print(f"⚠️ Exception FB banner : {e}", flush=True); return False
 
-# ---------- SERVEUR HTTP (v1.2.3) ----------
+# ---------- SERVEUR HTTP (v1.2.4) ----------
 class HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         ua = self.headers.get("User-Agent", "") or ""
@@ -545,11 +545,9 @@ class HealthHandler(BaseHTTPRequestHandler):
                 emoji, label = deal_score(d)
                 published_ts = int(d["published_at"].timestamp()) if d.get("published_at") else 0
 
-                # Prix : barré + promo + économie (sans -X% sur la carte)
                 old_block = f'<span class="old-price">{old_price} €</span>' if old_price else ""
                 price_block = f'<span class="price">{price} €</span>' if price else ""
                 econ_block = ""
-                econ_val = 0.0
                 if old_price and price:
                     try:
                         econ_val = float(old_price.replace(",", ".")) - float(price.replace(",", "."))
@@ -613,6 +611,7 @@ class HealthHandler(BaseHTTPRequestHandler):
     .brand {{ display: flex; align-items: center; gap: 10px; }}
     .logo {{ height: 40px; width: auto; border-radius: 8px; }}
     .brand-title {{ font-size: 1.3em; font-weight: 800; color: #1d1d1f; display: flex; align-items: center; gap: 4px; }}
+    .brand-title .bolt {{ font-size: 1em; color: #ff6b35; filter: drop-shadow(0 0 4px rgba(255,107,53,0.55)); }}
     .active-pill {{ background: #f5f5f7; color: #555; padding: 6px 12px; border-radius: 20px; font-size: 12px; font-weight: 600; cursor: pointer; border: none; }}
     .niche-line {{ color: #6e6e73; font-size: 12px; margin-top: 6px; }}
     .tagline-bar {{ background: #f5f5f7; padding: 8px 16px; text-align: center; font-size: 12px; font-style: italic; color: #6e6e73; }}
@@ -663,7 +662,7 @@ class HealthHandler(BaseHTTPRequestHandler):
         <div class="header-row">
             <div class="brand">
                 <img src="{LOGO_URL}" alt="FlashDeal" class="logo">
-                <div class="brand-title">FlashDeal <span class="bolt">⚡</span></div>
+                <div class="brand-title"><span class="bolt">⚡</span> FlashDeal <span class="bolt">⚡</span></div>
             </div>
             <button class="active-pill" onclick="document.getElementById('dealsList').scrollIntoView({{behavior:'smooth'}})">🔥 {count_label}</button>
         </div>
@@ -1087,7 +1086,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ig_status = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v1.2.3</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v1.2.4</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"📸 Instagram : {ig_status}\n"
@@ -1103,7 +1102,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/test — test complet sur Telegram + Facebook + Instagram\n"
         "/cancel — vide la file d'attente\n\n"
         "🤖 <b>Auto</b> : urgents immédiats, standards 8-10/12-14/18-20h, max 5/jour, validité 4h\n"
-        "🎯 <b>Nouveautés v1.2.3</b> : mini-site refondu (recherche, tri, lightbox, logos SVG)",
+        "🎯 <b>v1.2.4</b> : éclairs header ⚡ + mini-site refondu (recherche, tri, lightbox, logos SVG)",
         parse_mode=ParseMode.HTML)
 
 async def cancel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1236,7 +1235,7 @@ async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
 # ---------- MAIN ----------
 def main():
     threading.Thread(target=run_health_server, daemon=True).start()
-    print("🤖 FlashDeal v1.2.3 en écoute...", flush=True)
+    print("🤖 FlashDeal v1.2.4 en écoute...", flush=True)
     db_init()
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_ok = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
