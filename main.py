@@ -63,8 +63,8 @@ RSS_URLS = [
     "https://www.dealabs.com/rss/tendance",
     "https://www.dealabs.com/rss/groupe/maison-jardin",
     "https://www.dealabs.com/rss/groupe/hygiene-sante-cosmetiques",
-    "https://www.dealabs.com/rss/groupe/alimentation-boissons",
-    "https://www.dealabs.com/rss/groupe/informatique",
+    "https://www.dealabs.com/rss/groupe/electromenager",
+    "https://www.dealabs.com/rss/groupe/decoration",
 ]
 
 NICHE_KEYWORDS = [
@@ -584,7 +584,7 @@ def publish_to_facebook(deal: dict, image_url: str | None) -> bool:
     except Exception as e:
         print(f"⚠️ Exception Facebook : {e}", flush=True); return False
 
-# ---------- SERVEUR HTTP (v1.2.14) ----------
+# ---------- SERVEUR HTTP (v1.2.15) ----------
 class HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         ua = self.headers.get("User-Agent", "") or ""
@@ -1185,7 +1185,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ig_status = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v1.2.14</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v1.2.15</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"📸 Instagram : {ig_status}\n"
@@ -1201,7 +1201,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/test — test complet sur Telegram + Facebook + Instagram\n"
         "/cancel — vide la file d'attente\n\n"
         "🤖 <b>Auto</b> : urgents immédiats, standards 8-10/12-14/18-20h, max 5/jour, validité 4h\n"
-        "🎯 <b>v1.2.14</b> : badges agressifs + 6 flux RSS",
+        "🎯 <b>v1.2.15</b> : 6 flux RSS niche + badges agressifs",
         parse_mode=ParseMode.HTML)
 
 async def cancel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1387,7 +1387,7 @@ async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
 # ---------- MAIN ----------
 def main():
     threading.Thread(target=run_health_server, daemon=True).start()
-    print("🤖 FlashDeal v1.2.14 en écoute...", flush=True)
+    print("🤖 FlashDeal v1.2.15 en écoute...", flush=True)
     db_init()
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_ok = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
