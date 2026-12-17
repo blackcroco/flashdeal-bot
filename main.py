@@ -206,7 +206,7 @@ def get_hashtags(title: str, category: str = "") -> str:
 
 QUOTA_MAX_STANDARD = 5
 QUOTA_MIN_STANDARD = 3
-VALIDITY_HOURS = 4
+VALIDITY_HOURS = 12
 NIGHT_START = 23
 NIGHT_END   = 7
 SLOT_MORNING = (8, 10)
@@ -471,11 +471,11 @@ def create_deal_image(amazon_image_url: str, deal: dict, remaining_str: str = ""
         bw = draw.textlength(badge_text, font=font_badge) + 24
         draw.rounded_rectangle([16, 12, 16 + bw, 46], radius=8, fill=(0, 0, 0))
         draw.text((28, 17), badge_text, font=font_badge, fill=(255, 255, 255))
-        if remaining_str:
-            font_cd = _get_font(22)
-            cd_w = draw.textlength(remaining_str, font=font_cd) + 20
-            draw.rounded_rectangle([W - cd_w - 16, 12, W - 16, 46], radius=8, fill=(31, 111, 235))
-            draw.text((W - cd_w - 6, 16), remaining_str, font=font_cd, fill=(255, 255, 255))
+        font_offer = _get_font(22)
+        offer_text = "Offre limitée"
+        offer_w = draw.textlength(offer_text, font=font_offer) + 20
+        draw.rounded_rectangle([W - offer_w - 16, 12, W - 16, 46], radius=8, fill=(31, 111, 235))
+        draw.text((W - offer_w - 6, 16), offer_text, font=font_offer, fill=(255, 255, 255))
         font_old = _get_font(26)
         font_promo = _get_font(48)
         font_econ = _get_font(22)
@@ -597,7 +597,7 @@ def publish_to_facebook(deal: dict, image_url: str | None) -> bool:
     except Exception as e:
         print(f"⚠️ Exception Facebook : {e}", flush=True); return False
 
-# ---------- SERVEUR HTTP (v1.2.17) ----------
+# ---------- SERVEUR HTTP (v1.2.18) ----------
 class HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         ua = self.headers.get("User-Agent", "") or ""
@@ -641,7 +641,15 @@ class HealthHandler(BaseHTTPRequestHandler):
                 age_str = humanize_age(d.get("published_at"))
                 cat = deal_category(d)
                 emoji, label = deal_score(d)
-                published_ts = int(d["published_at"].timestamp()) if d.get("published_at") else 0
+                published_dt = d.get("published_at")
+                published_ts = int(published_dt.timestamp()) if published_dt else 0
+                expires_at = ""
+                if published_dt:
+                    try:
+                        exp_dt = published_dt + timedelta(hours=VALIDITY_HOURS)
+                        expires_at = exp_dt.isoformat()
+                    except Exception:
+                        expires_at = ""
 
                 old_block = f'<span class="old-price">{old_price} €</span>' if old_price else ""
                 price_block = f'<span class="price">{price} €</span>' if price else ""
@@ -667,7 +675,7 @@ class HealthHandler(BaseHTTPRequestHandler):
                 keepa_btn = f'<a href="{keepa_url}" target="_blank" rel="noopener" class="btn-keepa">📊 Historique prix</a>' if keepa_url else ""
                 label_class = label.lower().replace(" ", "-").replace("é", "e").replace("è", "e").replace("ê", "e").replace("à", "a")
                 deals_html += f"""
-                <div class="deal" data-cat="{cat}" data-title="{title.lower()}" data-discount="{discount_val}" data-price="{price_val}" data-ts="{published_ts}">
+                <div class="deal" data-cat="{cat}" data-title="{title.lower()}" data-discount="{discount_val}" data-price="{price_val}" data-ts="{published_ts}" data-expires="{expires_at}">
                     {img_tag}
                     <div class="deal-body">
                         <div class="deal-badges"><span class="badge-cat">{cat}</span><span class="badge-score score-{label_class}">{emoji} {label}</span></div>
@@ -679,7 +687,7 @@ class HealthHandler(BaseHTTPRequestHandler):
                             {cart_btn}
                             {keepa_btn}
                         </div>
-                        <div class="date">🕐 {age_str}</div>
+                        <div class="date">🕐 {age_str} <span class="countdown" data-expires="{expires_at}"></span></div>
                     </div>
                 </div>
                 """
@@ -744,7 +752,9 @@ class HealthHandler(BaseHTTPRequestHandler):
     .btn-buy {{ background: #22c55e; color: white; }}
     .btn-cart {{ background: #1d1d1f; color: white; }}
     .btn-keepa {{ background: #2c7be5; color: white; }}
-    .date {{ color: #888; font-size: 0.8em; margin-top: 10px; }}
+    .date {{ color: #888; font-size: 0.8em; margin-top: 10px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }}
+    .countdown {{ color: #e63946; font-weight: bold; }}
+    .countdown.expired {{ color: #999; }}
     .empty {{ text-align: center; padding: 40px 20px; background: white; border-radius: 16px; border: 1px solid #eee; }}
     footer {{ text-align: center; padding: 30px 15px; color: #888; font-size: 0.85em; }}
     footer .social-links {{ display: flex; justify-content: center; gap: 10px; flex-wrap: wrap; margin: 15px 0; }}
@@ -856,6 +866,28 @@ class HealthHandler(BaseHTTPRequestHandler):
                 document.getElementById('lightboxImg').src = '';
             }}
         }}
+
+        // Compte à rebours JS en direct
+        function updateCountdowns() {{
+            const now = Date.now();
+            document.querySelectorAll('.countdown').forEach(el => {{
+                const iso = el.dataset.expires;
+                if (!iso) return;
+                const target = new Date(iso).getTime();
+                const diff = Math.max(0, Math.floor((target - now) / 1000));
+                if (diff <= 0) {{
+                    el.textContent = '⏰ Expiré';
+                    el.classList.add('expired');
+                    return;
+                }}
+                const h = Math.floor(diff / 3600);
+                const m = Math.floor((diff % 3600) / 60);
+                const s = diff % 60;
+                el.textContent = `⏰ ${h}h${{String(m).padStart(2,'0')}}m${{String(s).padStart(2,'0')}}s`;
+            }});
+        }}
+        updateCountdowns();
+        setInterval(updateCountdowns, 1000);
     </script>
 </body>
 </html>"""
@@ -1198,7 +1230,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ig_status = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v1.2.17</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v1.2.18</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"📸 Instagram : {ig_status}\n"
@@ -1213,8 +1245,8 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/scan — scanne tous les flux RSS (+ diagnostic, force l'envoi)\n"
         "/test — test complet sur Telegram + Facebook + Instagram\n"
         "/cancel — vide la file d'attente\n\n"
-        "🤖 <b>Auto</b> : urgents immédiats, standards 8-10/12-14/18-20h, max 5/jour, validité 4h\n"
-        "🎯 <b>v1.2.17</b> : 4 niches partout (Maison • Cuisine • Beauté • Déco)",
+        "🤖 <b>Auto</b> : urgents immédiats, standards 8-10/12-14/18-20h, max 5/jour, validité 12h\n"
+        "🎯 <b>v1.2.18</b> : 12h validité + compte à rebours JS sur le site + 'Offre limitée' sur l'image",
         parse_mode=ParseMode.HTML)
 
 async def cancel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1273,8 +1305,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     deal = pending["deal"]; is_urg = pending["is_urgent"]
     if action == "pub":
         image = deal.get("image_url") or get_amazon_og_image(deal["amazon_url"], asin=deal.get("asin", ""))
-        remaining = time_remaining(datetime.now(PARIS_TZ).replace(tzinfo=None))
-        composite = create_deal_image(image, deal, remaining) if image else None
+        composite = create_deal_image(image, deal) if image else None
         final_image = composite or image
         caption = build_caption(deal)
         try:
@@ -1384,7 +1415,7 @@ async def expire_job(context: ContextTypes.DEFAULT_TYPE):
     for item in expired:
         uid = item["uid"]; msg_id = item["message_id"]
         if msg_id:
-            try: await context.bot.edit_message_caption(chat_id=MOD_GROUP_ID, message_id=msg_id, caption="⏰ <b>Deal expiré</b> (plus de 4h sans validation)", parse_mode=ParseMode.HTML)
+            try: await context.bot.edit_message_caption(chat_id=MOD_GROUP_ID, message_id=msg_id, caption="⏰ <b>Deal expiré</b> (plus de 12h sans validation)", parse_mode=ParseMode.HTML)
             except Exception: pass
         db_remove_pending(uid); PENDING.pop(uid, None)
     if expired: print(f"⏰ {len(expired)} deal(s) expiré(s)", flush=True)
@@ -1400,7 +1431,7 @@ async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
 # ---------- MAIN ----------
 def main():
     threading.Thread(target=run_health_server, daemon=True).start()
-    print("🤖 FlashDeal v1.2.17 en écoute...", flush=True)
+    print("🤖 FlashDeal v1.2.18 en écoute...", flush=True)
     db_init()
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_ok = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
