@@ -7,6 +7,7 @@ import html
 import warnings
 import asyncio
 import threading
+import time
 from datetime import datetime, timedelta, date
 from zoneinfo import ZoneInfo
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -105,7 +106,6 @@ URGENT_KEYWORDS = [
     "jusqu'à épuisement", "vente flash", "prix cassé", "prix casse",
 ]
 
-# ---------- HASHTAGS DYNAMIQUES ----------
 PRODUCT_HASHTAGS = [
     (["friteuse", "airfryer", "air fryer"], "#friteusesanshuile"),
     (["cafetière", "cafetiere", "machine à café"], "#cafetiere"),
@@ -558,6 +558,19 @@ def publish_to_instagram(deal: dict, image_url: str | None) -> bool:
         if "id" not in data1:
             print(f"⚠️ Erreur container IG : {data1}", flush=True); return False
         container_id = data1["id"]
+        for attempt in range(6):
+            time.sleep(2)
+            try:
+                r_st = requests.get(f"{IG_GRAPH_URL}/{container_id}", params={"fields": "status_code", "access_token": IG_ACCESS_TOKEN}, timeout=10)
+                st = r_st.json()
+                status = st.get("status_code", "")
+                print(f"📸 Container IG status : {status} (tentative {attempt + 1}/6)", flush=True)
+                if status == "FINISHED":
+                    break
+                if status == "ERROR":
+                    print(f"⚠️ Container IG en erreur : {st}", flush=True); return False
+            except Exception as e:
+                print(f"⚠️ Check status IG : {e}", flush=True)
         r2 = requests.post(f"{IG_GRAPH_URL}/{IG_USER_ID}/media_publish", data={"creation_id": container_id, "access_token": IG_ACCESS_TOKEN}, timeout=20)
         data2 = r2.json()
         if "id" in data2:
@@ -584,7 +597,7 @@ def publish_to_facebook(deal: dict, image_url: str | None) -> bool:
     except Exception as e:
         print(f"⚠️ Exception Facebook : {e}", flush=True); return False
 
-# ---------- SERVEUR HTTP (v1.2.15) ----------
+# ---------- SERVEUR HTTP (v1.2.16) ----------
 class HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         ua = self.headers.get("User-Agent", "") or ""
@@ -1185,7 +1198,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ig_status = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v1.2.15</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v1.2.16</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"📸 Instagram : {ig_status}\n"
@@ -1201,7 +1214,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/test — test complet sur Telegram + Facebook + Instagram\n"
         "/cancel — vide la file d'attente\n\n"
         "🤖 <b>Auto</b> : urgents immédiats, standards 8-10/12-14/18-20h, max 5/jour, validité 4h\n"
-        "🎯 <b>v1.2.15</b> : 6 flux RSS niche + badges agressifs",
+        "🎯 <b>v1.2.16</b> : fix Instagram FINISHED + 6 flux niche",
         parse_mode=ParseMode.HTML)
 
 async def cancel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1387,7 +1400,7 @@ async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
 # ---------- MAIN ----------
 def main():
     threading.Thread(target=run_health_server, daemon=True).start()
-    print("🤖 FlashDeal v1.2.15 en écoute...", flush=True)
+    print("🤖 FlashDeal v1.2.16 en écoute...", flush=True)
     db_init()
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_ok = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
