@@ -472,7 +472,7 @@ def publish_to_facebook(deal: dict, image_url: str | None) -> bool:
     except Exception as e:
         print(f"⚠️ Exception Facebook : {e}", flush=True); return False
 
-# ---------- SERVEUR HTTP (v1.2.8) ----------
+# ---------- SERVEUR HTTP (v1.2.9) ----------
 class HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         ua = self.headers.get("User-Agent", "") or ""
@@ -1056,7 +1056,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ig_status = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v1.2.8</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v1.2.9</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"📸 Instagram : {ig_status}\n"
@@ -1072,7 +1072,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/test — test complet sur Telegram + Facebook + Instagram\n"
         "/cancel — vide la file d'attente\n\n"
         "🤖 <b>Auto</b> : urgents immédiats, standards 8-10/12-14/18-20h, max 5/jour, validité 4h\n"
-        "🎯 <b>v1.2.8</b> : fix query.answer trop vieux + mémo Story Instagram sans image",
+        "🎯 <b>v1.2.9</b> : image Facebook (URL) + mémo Story corrigé",
         parse_mode=ParseMode.HTML)
 
 async def cancel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1116,12 +1116,14 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     except Exception as e:
         print(f"⚠️ query.answer ignoré : {e}", flush=True)
     data = query.data
-    if ":" not in data: return
-    action, uid = data.split(":", 1)
-    if action == "story_done":
+    if not data: return
+    # story_done : simple suppression
+    if data == "story_done":
         try: await query.message.delete()
         except Exception: pass
         return
+    if ":" not in data: return
+    action, uid = data.split(":", 1)
     pending = db_get_pending_deal(uid)
     if not pending:
         try: await query.message.delete()
@@ -1135,7 +1137,6 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         final_image = composite or image
         caption = build_caption(deal)
         try:
-            # Publication Telegram : si final_image est base64, on l'envoie en BytesIO
             if final_image and final_image.startswith("data:image"):
                 try:
                     b64_data = final_image.split(",", 1)[1]
@@ -1154,7 +1155,8 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await context.bot.send_message(chat_id=CHANNEL_ID, text=caption, parse_mode=ParseMode.HTML, reply_markup=build_keyboard(deal))
 
             ig_ok = publish_to_instagram(deal, image) if (IG_USER_ID and IG_ACCESS_TOKEN and image) else False
-            fb_ok = publish_to_facebook(deal, final_image) if (FB_PAGE_ID and FB_PAGE_TOKEN) else False
+            # FIX v1.2.9 : Facebook reçoit l'URL publique (image), pas le base64 (final_image)
+            fb_ok = publish_to_facebook(deal, image) if (FB_PAGE_ID and FB_PAGE_TOKEN) else False
             db_save_published(deal, final_image)
             db_inc_stat(is_urg)
             db_remove_pending(uid); PENDING.pop(uid, None)
@@ -1195,7 +1197,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     f"Quand c'est fait, clique sur 🎯 pour supprimer ce message."
                 )
                 story_keyboard = InlineKeyboardMarkup([
-                    [InlineKeyboardButton("🎯 Story publiée", callback_data=f"story_done:{deal['id']}")],
+                    [InlineKeyboardButton("🎯 Story publiée", callback_data="story_done")],
                 ])
                 try:
                     await context.bot.send_message(chat_id=MOD_GROUP_ID, text=story_caption, parse_mode=ParseMode.HTML, reply_markup=story_keyboard)
@@ -1259,7 +1261,7 @@ async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
 # ---------- MAIN ----------
 def main():
     threading.Thread(target=run_health_server, daemon=True).start()
-    print("🤖 FlashDeal v1.2.8 en écoute...", flush=True)
+    print("🤖 FlashDeal v1.2.9 en écoute...", flush=True)
     db_init()
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_ok = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
