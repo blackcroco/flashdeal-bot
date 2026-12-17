@@ -657,7 +657,7 @@ def publish_to_facebook(deal: dict, image_url: str | None) -> bool:
     except Exception as e:
         print(f"⚠️ Exception Facebook : {e}", flush=True); return False
 
-# ---------- SERVEUR HTTP (v1.2.20) ----------
+# ---------- SERVEUR HTTP (v1.2.21) ----------
 class HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         ua = self.headers.get("User-Agent", "") or ""
@@ -667,7 +667,6 @@ class HealthHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(b"FlashDeal bot is alive")
             return
-        # Redirection tracking : /r/{deal_id}/{button}
         if self.path.startswith("/r/"):
             parts = self.path.strip("/").split("/")
             if len(parts) >= 3:
@@ -839,10 +838,10 @@ class HealthHandler(BaseHTTPRequestHandler):
     .filters {{ display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }}
     .filter-btn {{ padding: 6px 14px; border-radius: 20px; border: 1px solid #ddd; background: white; color: #555; font-size: 13px; cursor: pointer; }}
     .filter-btn.active {{ background: #ff6b35; color: white; border-color: #ff6b35; }}
-    .bandeau-deal-jour {{ display: flex; align-items: center; gap: 12px; background: #f5f5f7; border-left: 4px solid #ff6b35; border-radius: 12px; padding: 12px 14px; margin-bottom: 14px; text-decoration: none; color: inherit; }}
-    .bd-img {{ width: 64px; height: 64px; object-fit: contain; background: white; border-radius: 10px; padding: 4px; flex-shrink: 0; }}
+    .bandeau-deal-jour {{ display: flex; align-items: center; gap: 12px; background: #ffffff; border: 2px solid #e63946; border-radius: 14px; padding: 14px 16px; margin-bottom: 14px; text-decoration: none; color: inherit; box-shadow: 0 2px 8px rgba(230,57,70,0.08); }}
+    .bd-img {{ width: 64px; height: 64px; object-fit: contain; background: white; border-radius: 10px; padding: 4px; flex-shrink: 0; border: 1px solid #f0f0f0; }}
     .bd-middle {{ flex: 1; min-width: 0; }}
-    .bd-badge {{ display: inline-block; background: #ff6b35; color: white; font-size: 11px; font-weight: bold; padding: 2px 8px; border-radius: 10px; margin-bottom: 4px; }}
+    .bd-badge {{ display: inline-block; background: #e63946; color: white; font-size: 11px; font-weight: bold; padding: 2px 8px; border-radius: 10px; margin-bottom: 4px; }}
     .bd-title {{ font-size: 15px; font-weight: bold; color: #1d1d1f; line-height: 1.2; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }}
     .bd-right {{ text-align: right; flex-shrink: 0; }}
     .bd-old {{ display: block; color: #999; font-size: 12px; text-decoration: line-through; }}
@@ -906,7 +905,7 @@ class HealthHandler(BaseHTTPRequestHandler):
             <input type="text" class="search-input" id="searchInput" placeholder="Rechercher un deal...">
             <select class="sort-select" id="sortSelect">
                 <option value="recent">Plus récent</option>
-                <option value="discount">Meilleur %</option>
+                <option value="discount">Meilleurs deals</option>
                 <option value="price-asc">Prix croissant</option>
                 <option value="price-desc">Prix décroissant</option>
             </select>
@@ -1348,7 +1347,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ig_status = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v1.2.20</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v1.2.21</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"📸 Instagram : {ig_status}\n"
@@ -1365,7 +1364,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/test — test complet sur Telegram + Facebook + Instagram\n"
         "/cancel — vide la file d'attente\n\n"
         "🤖 <b>Auto</b> : urgents immédiats, standards 8-10/12-14/18-20h, max 5/jour, validité 12h\n"
-        "🎯 <b>v1.2.20</b> : bandeau Deal du jour + compteur de clics + /stats + message de bienvenue",
+        "🎯 <b>v1.2.21</b> : bandeau Deal du jour rouge encadré + tri 'Meilleurs deals'",
         parse_mode=ParseMode.HTML)
 
 async def stats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1594,7 +1593,7 @@ async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
 # ---------- MAIN ----------
 def main():
     threading.Thread(target=run_health_server, daemon=True).start()
-    print("🤖 FlashDeal v1.2.20 en écoute...", flush=True)
+    print("🤖 FlashDeal v1.2.21 en écoute...", flush=True)
     db_init()
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_ok = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
