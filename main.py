@@ -91,6 +91,123 @@ URGENT_KEYWORDS = [
     "flash", "erreur de prix", "erreur prix", "stock limité", "stock limite",
     "jusqu'à épuisement", "vente flash", "prix cassé", "prix casse",
 ]
+
+# ---------- HASHTAGS DYNAMIQUES (v1.2.10) ----------
+PRODUCT_HASHTAGS = [
+    (["friteuse", "airfryer", "air fryer"], "#friteusesanshuile"),
+    (["cafetière", "cafetiere", "machine à café"], "#cafetiere"),
+    (["robot cuiseur", "multicuiseur"], "#robotcuiseur"),
+    (["robot pâtissier", "robot patissier"], "#robotpatissier"),
+    (["mixeur", "blender"], "#blender"),
+    (["casserole", "poêle", "poele", "sauteuse"], "#cuisson"),
+    (["couteau"], "#couteaux"),
+    (["aspirateur"], "#aspirateur"),
+    (["lave-vaisselle"], "#lavevaisselle"),
+    (["lave-linge"], "#lavelinge"),
+    (["frigo", "réfrigérateur", "refrigerateur"], "#refrigerateur"),
+    (["micro-onde", "micro onde"], "#microonde"),
+    (["four"], "#four"),
+    (["bouilloire"], "#bouilloire"),
+    (["grille-pain", "grille pain"], "#grillepain"),
+    (["crème", "creme"], "#creme"),
+    (["parfum"], "#parfum"),
+    (["shampoing", "shampooing"], "#shampoing"),
+    (["maquillage", "rouge à lèvres", "mascara"], "#maquillage"),
+    (["sérum", "serum"], "#serum"),
+    (["lampe", "luminaire"], "#lampe"),
+    (["tapis"], "#tapis"),
+    (["canapé", "canape"], "#canape"),
+    (["matelas"], "#matelas"),
+    (["oreiller"], "#oreiller"),
+    (["rideau"], "#rideau"),
+    (["cadre"], "#cadre"),
+    (["miroir"], "#miroir"),
+    (["perceuse"], "#perceuse"),
+    (["visseuse"], "#visseuse"),
+    (["scie"], "#scie"),
+    (["ponceuse"], "#ponceuse"),
+    (["échelle", "echelle"], "#echelle"),
+    (["tondeuse"], "#tondeuse"),
+    (["barbecue"], "#barbecue"),
+    (["piscine"], "#piscine"),
+    (["arrosage"], "#arrosage"),
+    (["radiateur"], "#radiateur"),
+    (["ventilateur"], "#ventilateur"),
+    (["adaptateur"], "#adaptateur"),
+    (["câble", "cable"], "#cable"),
+    (["usb"], "#usb"),
+    (["batterie externe", "powerbank"], "#batterieexterne"),
+    (["enceinte", "haut-parleur"], "#enceinte"),
+    (["casque"], "#casque"),
+    (["souris"], "#souris"),
+    (["clavier"], "#clavier"),
+    (["montre connectée", "smartwatch"], "#montreconnectee"),
+]
+
+KNOWN_BRANDS = [
+    "severin", "moulinex", "tefal", "rowenta", "philips", "bosch", "siemens",
+    "whirlpool", "lg", "samsung", "dell", "hp", "lenovo", "asus", "acer",
+    "sony", "jbl", "bose", "logitech", "razer", "corsair", "benfei", "anker",
+    "ugreen", "baseus", "xiaomi", "dyson", "irobot", "airwick", "lenor",
+    "ariel", "persil", "nivea", "loreal", "l'oréal", "garnier", "avène",
+    "avene", "bioderma", "la roche-posay", "vichy", "maybelline",
+    "le petit marseillais", "yves rocher", "rituals", "the body shop",
+    "sephora", "dior", "chanel", "hermes", "gucci", "pampers", "huggies",
+    "tassimo", "nescafe", "senseo", "delonghi", "de'longhi", "krups",
+    "magimix", "kitchenaid", "smeg", "whirlpool", "electrolux", "aeg",
+    "braun", "oral-b", "oralb", "gillette", "philips", "babyliss", "remington",
+    "calor", "vital", "beko", "candy", "haier", "hisense", "tcl", "huawei",
+    "oppo", "oneplus", "google", "amazon", "ring", "eufy", "roborock",
+]
+
+def get_hashtags(title: str, category: str = "") -> str:
+    """Génère 5 hashtags max adaptés au produit : générique + catégorie + produit + marque + géo."""
+    title_lower = (title or "").lower()
+    tags = []
+
+    # 1. Générique (toujours)
+    tags.append("#bonplan")
+
+    # 2. Catégorie (toujours si détectée)
+    cat_tag_map = {
+        "Cuisine": "#cuisine",
+        "Beauté": "#beaute",
+        "Électroménager": "#electromenager",
+        "Jardin": "#jardin",
+        "Bricolage": "#bricolage",
+        "Déco": "#deco",
+        "Maison": "#maison",
+    }
+    if category and category in cat_tag_map:
+        tags.append(cat_tag_map[category])
+
+    # 3. Produit spécifique (premier match)
+    product_tag = None
+    for keywords, tag in PRODUCT_HASHTAGS:
+        if any(kw in title_lower for kw in keywords):
+            product_tag = tag
+            break
+    if product_tag and product_tag not in tags:
+        tags.append(product_tag)
+
+    # 4. Marque (premier match)
+    brand_tag = None
+    for brand in KNOWN_BRANDS:
+        if brand in title_lower:
+            brand_tag = "#" + re.sub(r"[^a-z0-9]", "", brand)
+            break
+    if brand_tag and brand_tag not in tags:
+        tags.append(brand_tag)
+
+    # 5. Fallback / géo : compléter jusqu'à 5
+    fillers = ["#bonsplans", "#dealdujour", "#promo", "#amazonfrance"]
+    while len(tags) < 5 and fillers:
+        filler = fillers.pop(0)
+        if filler not in tags:
+            tags.append(filler)
+
+    return " ".join(tags[:5])
+
 QUOTA_MAX_STANDARD = 5
 QUOTA_MIN_STANDARD = 3
 VALIDITY_HOURS = 4
@@ -403,19 +520,10 @@ def create_deal_image(amazon_image_url: str, deal: dict, remaining_str: str = ""
         print(f"⚠️ create_deal_image : {e}", flush=True); return None
 
 # ---------- CAPTIONS & RÉSEAUX ----------
-def get_hashtags(title: str) -> str:
-    title_lower = title.lower()
-    hashtags = ["#bonplan", "#dealdujour", "#flashdeal", "#promo", "#bonsplans"]
-    if any(w in title_lower for w in ["cuisine", "casserole", "poêle", "robot", "cafetière", "ustensile", "vaisselle"]): hashtags += ["#cuisine", "#cuisson", "#ustensiles", "#cuisinemaison"]
-    if any(w in title_lower for w in ["maison", "déco", "lampe", "tapis", "rideau", "meuble", "literie", "canapé"]): hashtags += ["#maison", "#deco", "#decoration", "#interieur"]
-    if any(w in title_lower for w in ["beauté", "beaute", "parfum", "crème", "soin", "cosmétique", "cheveux"]): hashtags += ["#beaute", "#cosmetique", "#soin", "#skincare"]
-    if any(w in title_lower for w in ["aspirateur", "électroménager", "electromenager", "frigo", "lave", "micro-onde"]): hashtags += ["#electromenager", "#electro"]
-    if any(w in title_lower for w in ["jardin", "outil", "barbecue", "piscine", "tondeuse"]): hashtags += ["#jardin", "#jardinage", "#bricolage"]
-    return " ".join(hashtags[:15])
-
 def build_social_caption(deal: dict, platform: str = "instagram") -> str:
     title = deal["title"][:200]
     emoji, label = deal_score(deal)
+    category = deal_category(deal)
     lines = [f"{emoji} {title} [{label}]", ""]
     if deal.get("old_price"): lines.append(f"~~{deal['old_price']} €~~")
     if deal.get("price"): lines.append(f"💰 {deal['price']} €")
@@ -433,7 +541,7 @@ def build_social_caption(deal: dict, platform: str = "instagram") -> str:
     else:
         lines.append("🔗 Lien en bio pour en profiter !")
     lines.append("")
-    lines.append(get_hashtags(title))
+    lines.append(get_hashtags(deal["title"], category))
     return "\n".join(lines)
 
 def publish_to_instagram(deal: dict, image_url: str | None) -> bool:
@@ -472,7 +580,7 @@ def publish_to_facebook(deal: dict, image_url: str | None) -> bool:
     except Exception as e:
         print(f"⚠️ Exception Facebook : {e}", flush=True); return False
 
-# ---------- SERVEUR HTTP (v1.2.9) ----------
+# ---------- SERVEUR HTTP (v1.2.10) ----------
 class HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         ua = self.headers.get("User-Agent", "") or ""
@@ -1056,7 +1164,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ig_status = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v1.2.9</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v1.2.10</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"📸 Instagram : {ig_status}\n"
@@ -1072,7 +1180,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/test — test complet sur Telegram + Facebook + Instagram\n"
         "/cancel — vide la file d'attente\n\n"
         "🤖 <b>Auto</b> : urgents immédiats, standards 8-10/12-14/18-20h, max 5/jour, validité 4h\n"
-        "🎯 <b>v1.2.9</b> : image Facebook (URL) + mémo Story corrigé",
+        "🎯 <b>v1.2.10</b> : hashtags dynamiques (5 max, adaptés au produit + marque)",
         parse_mode=ParseMode.HTML)
 
 async def cancel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1117,7 +1225,6 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         print(f"⚠️ query.answer ignoré : {e}", flush=True)
     data = query.data
     if not data: return
-    # story_done : simple suppression
     if data == "story_done":
         try: await query.message.delete()
         except Exception: pass
@@ -1155,7 +1262,6 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await context.bot.send_message(chat_id=CHANNEL_ID, text=caption, parse_mode=ParseMode.HTML, reply_markup=build_keyboard(deal))
 
             ig_ok = publish_to_instagram(deal, image) if (IG_USER_ID and IG_ACCESS_TOKEN and image) else False
-            # FIX v1.2.9 : Facebook reçoit l'URL publique (image), pas le base64 (final_image)
             fb_ok = publish_to_facebook(deal, image) if (FB_PAGE_ID and FB_PAGE_TOKEN) else False
             db_save_published(deal, final_image)
             db_inc_stat(is_urg)
@@ -1171,7 +1277,6 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if FB_PAGE_ID and FB_PAGE_TOKEN: msg += " + Facebook ✅" if fb_ok else " (Facebook ❌)"
             await context.bot.send_message(chat_id=MOD_GROUP_ID, text=msg)
 
-            # Mémo Story Instagram (option A - sans image)
             if IG_USER_ID and IG_ACCESS_TOKEN and ig_ok:
                 story_lines = [f"🔥 {deal['title'][:60]}"]
                 if deal.get("price"):
@@ -1261,7 +1366,7 @@ async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
 # ---------- MAIN ----------
 def main():
     threading.Thread(target=run_health_server, daemon=True).start()
-    print("🤖 FlashDeal v1.2.9 en écoute...", flush=True)
+    print("🤖 FlashDeal v1.2.10 en écoute...", flush=True)
     db_init()
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_ok = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
