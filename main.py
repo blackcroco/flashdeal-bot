@@ -34,20 +34,20 @@ warnings.filterwarnings("ignore", category=UserWarning, module="bs4")
 PARIS_TZ = ZoneInfo("Europe/Paris")
 
 # ---------- CONFIG ----------
-TOKEN         = os.getenv("BOT_TOKEN")
-OWNER_ID      = int(os.getenv("OWNER_ID", "0"))
-CHANNEL_ID    = os.getenv("CHANNEL_ID", "")
-MOD_GROUP_ID  = int(os.getenv("MOD_GROUP_ID", "0"))
-AFFILIATE_TAG = os.getenv("AFFILIATE_TAG", "blackcroco-21")
-PORT          = int(os.getenv("PORT", "10000"))
-SCAN_INTERVAL = int(os.getenv("SCAN_INTERVAL", "1800"))
-DATABASE_URL  = os.getenv("DATABASE_URL")
-IG_USER_ID    = os.getenv("IG_USER_ID", "")
+TOKEN           = os.getenv("BOT_TOKEN")
+OWNER_ID        = int(os.getenv("OWNER_ID", "0"))
+CHANNEL_ID      = os.getenv("CHANNEL_ID", "")
+MOD_GROUP_ID    = int(os.getenv("MOD_GROUP_ID", "0"))
+AFFILIATE_TAG   = os.getenv("AFFILIATE_TAG", "flashdealfr-21")
+PORT            = int(os.getenv("PORT", "10000"))
+SCAN_INTERVAL   = int(os.getenv("SCAN_INTERVAL", "1800"))
+DATABASE_URL    = os.getenv("DATABASE_URL")
+IG_USER_ID      = os.getenv("IG_USER_ID", "")
 IG_ACCESS_TOKEN = os.getenv("IG_ACCESS_TOKEN", "")
-IG_GRAPH_URL  = "https://graph.facebook.com/v21.0"
-FB_PAGE_ID    = os.getenv("FB_PAGE_ID", "")
-FB_PAGE_TOKEN = os.getenv("FB_PAGE_TOKEN", "")
-FB_GRAPH_URL  = "https://graph.facebook.com/v21.0"
+IG_GRAPH_URL    = "https://graph.facebook.com/v21.0"
+FB_PAGE_ID      = os.getenv("FB_PAGE_ID", "")
+FB_PAGE_TOKEN   = os.getenv("FB_PAGE_TOKEN", "")
+FB_GRAPH_URL    = "https://graph.facebook.com/v21.0"
 
 SITE_URL      = "https://flashdeal-bot.onrender.com/deals"
 TELEGRAM_URL  = "https://t.me/FlashDealFr"
@@ -499,7 +499,7 @@ def publish_to_facebook_banner(caption: str) -> bool:
     except Exception as e:
         print(f"⚠️ Exception FB banner : {e}", flush=True); return False
 
-# ---------- SERVEUR HTTP ----------
+# ---------- SERVEUR HTTP (v1.2.3) ----------
 class HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         ua = self.headers.get("User-Agent", "") or ""
@@ -523,6 +523,7 @@ class HealthHandler(BaseHTTPRequestHandler):
     def _serve_deals_page(self):
         deals = db_get_published(100)
         categories_set = sorted(set(deal_category(d) for d in deals))
+        deals_count = len(deals)
         deals_html = ""
         if not deals:
             deals_html = '<div class="empty"><p>🔥 Aucun deal publié pour l\'instant.</p><p>Revenez dans quelques heures !</p></div>'
@@ -542,26 +543,39 @@ class HealthHandler(BaseHTTPRequestHandler):
                 age_str = humanize_age(d.get("published_at"))
                 cat = deal_category(d)
                 emoji, label = deal_score(d)
-                price_block = ""
-                if old_price: price_block += f'<span class="old-price">{old_price} €</span> '
-                if price: price_block += f'<span class="price">{price} €</span>'
-                if discount: price_block += f' <span class="discount">-{discount}%</span>'
+                published_ts = int(d["published_at"].timestamp()) if d.get("published_at") else 0
+
+                # Prix : barré + promo + économie (sans -X% sur la carte)
+                old_block = f'<span class="old-price">{old_price} €</span>' if old_price else ""
+                price_block = f'<span class="price">{price} €</span>' if price else ""
                 econ_block = ""
+                econ_val = 0.0
                 if old_price and price:
                     try:
-                        econ = float(old_price.replace(",", ".")) - float(price.replace(",", "."))
-                        if econ > 0: econ_block = f'<span class="econ">💸 Économisez {econ:.2f} €</span>'.replace(".", ",")
-                    except ValueError: pass
+                        econ_val = float(old_price.replace(",", ".")) - float(price.replace(",", "."))
+                        if econ_val > 0:
+                            econ_block = f'<span class="econ">💸 Économisez {econ_val:.2f} €</span>'.replace(".", ",")
+                    except ValueError:
+                        pass
+                try:
+                    price_val = float(price.replace(",", ".")) if price else 0.0
+                except ValueError:
+                    price_val = 0.0
+                discount_val = discount or 0
+
+                img_tag = ""
+                if img:
+                    img_tag = f'<img src="{img}" alt="produit" loading="lazy" class="deal-img" onclick="openLightbox(this.src)">'
                 buy_btn = f'<a href="{cart_direct}" target="_blank" rel="noopener" class="btn-buy">💳 Achat direct</a>' if cart_direct else ""
                 cart_btn = f'<a href="{cart_add}" target="_blank" rel="noopener" class="btn-cart">🛒 Ajouter au panier</a>' if cart_add else ""
                 keepa_btn = f'<a href="{keepa_url}" target="_blank" rel="noopener" class="btn-keepa">📊 Historique prix</a>' if keepa_url else ""
                 deals_html += f"""
-                <div class="deal" data-cat="{cat}" data-score="{label}">
-                    {f'<img src="{img}" alt="produit" loading="lazy">' if img else ''}
+                <div class="deal" data-cat="{cat}" data-title="{title.lower()}" data-discount="{discount_val}" data-price="{price_val}" data-ts="{published_ts}">
+                    {img_tag}
                     <div class="deal-body">
-                        <div class="deal-badges"><span class="badge-score">{emoji} {label}</span><span class="badge-cat">{cat}</span></div>
+                        <div class="deal-badges"><span class="badge-cat">{cat}</span><span class="badge-score">{emoji} {label}</span></div>
                         <h2>{title}</h2>
-                        <div class="price-row">{price_block} {econ_block}</div>
+                        <div class="price-row">{old_block} {price_block} {econ_block}</div>
                         <div class="btn-row">
                             <a href="{url}" target="_blank" rel="noopener" class="btn-amazon">👀 Voir le deal</a>
                             {buy_btn}
@@ -575,6 +589,8 @@ class HealthHandler(BaseHTTPRequestHandler):
         filter_btns = '<button class="filter-btn active" data-filter="all">Tous</button>'
         for cat in categories_set:
             filter_btns += f'<button class="filter-btn" data-filter="{cat}">{cat}</button>'
+        count_label = f"{deals_count} deal{'s' if deals_count > 1 else ''} actif{'s' if deals_count > 1 else ''}"
+
         page = f"""<!DOCTYPE html>
 <html lang="fr">
 <head>
@@ -589,80 +605,157 @@ class HealthHandler(BaseHTTPRequestHandler):
 <link rel="icon" href="{LOGO_URL}">
 <style>
     * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+    html {{ scroll-behavior: smooth; }}
     body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f5f5f7; color: #1d1d1f; line-height: 1.5; }}
-    header {{ background: linear-gradient(135deg, #ff6b35, #f7931e); color: white; padding: 25px 20px 20px; text-align: center; }}
-    .logo {{ height: 80px; width: auto; margin: 0 auto 10px; display: block; border-radius: 12px; background: white; padding: 5px; box-shadow: 0 4px 12px rgba(0,0,0,0.15); }}
-    header h1 {{ font-size: 1.8em; margin-bottom: 5px; display: flex; align-items: center; justify-content: center; gap: 8px; }}
-    header h1 .bolt {{ font-size: 1.2em; filter: drop-shadow(0 0 6px rgba(255,255,0,0.7)); }}
-    header .niche {{ font-size: 0.9em; opacity: 0.95; margin-bottom: 4px; }}
-    header p.tagline {{ font-size: 0.85em; opacity: 0.95; font-style: italic; }}
-    .container {{ max-width: 800px; margin: 20px auto; padding: 0 15px; }}
-    .filters {{ display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }}
+    .top-accent {{ height: 3px; background: #ff6b35; }}
+    header {{ background: #ffffff; border-bottom: 1px solid #e5e5ea; box-shadow: 0 2px 8px rgba(0,0,0,0.04); padding: 10px 16px 8px; }}
+    .header-row {{ display: flex; align-items: center; justify-content: space-between; gap: 10px; }}
+    .brand {{ display: flex; align-items: center; gap: 10px; }}
+    .logo {{ height: 40px; width: auto; border-radius: 8px; }}
+    .brand-title {{ font-size: 1.3em; font-weight: 800; color: #1d1d1f; display: flex; align-items: center; gap: 4px; }}
+    .active-pill {{ background: #f5f5f7; color: #555; padding: 6px 12px; border-radius: 20px; font-size: 12px; font-weight: 600; cursor: pointer; border: none; }}
+    .niche-line {{ color: #6e6e73; font-size: 12px; margin-top: 6px; }}
+    .tagline-bar {{ background: #f5f5f7; padding: 8px 16px; text-align: center; font-size: 12px; font-style: italic; color: #6e6e73; }}
+    .container {{ max-width: 800px; margin: 14px auto; padding: 0 15px; }}
+    .search-row {{ display: flex; gap: 8px; margin-bottom: 10px; }}
+    .search-input, .sort-select {{ padding: 10px 12px; border: 1px solid #ddd; border-radius: 10px; font-size: 14px; background: white; color: #1d1d1f; }}
+    .search-input {{ flex: 1; }}
+    .sort-select {{ flex: 0 0 44%; }}
+    .filters {{ display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }}
     .filter-btn {{ padding: 6px 14px; border-radius: 20px; border: 1px solid #ddd; background: white; color: #555; font-size: 13px; cursor: pointer; }}
     .filter-btn.active {{ background: #ff6b35; color: white; border-color: #ff6b35; }}
-    .deal {{ background: white; border-radius: 12px; overflow: hidden; margin-bottom: 20px; box-shadow: 0 2px 8px rgba(0,0,0,0.08); display: flex; flex-direction: column; }}
-    .deal img {{ width: 100%; max-height: 500px; object-fit: contain; background: #fafafa; }}
-    .deal-body {{ padding: 15px; }}
+    .deal {{ background: white; border-radius: 16px; overflow: hidden; margin-bottom: 20px; box-shadow: 0 4px 16px rgba(0,0,0,0.06); border: 1px solid #eee; display: flex; flex-direction: column; }}
+    .deal-img {{ width: 100%; height: 280px; object-fit: cover; background: #fafafa; cursor: zoom-in; }}
+    .deal-body {{ padding: 14px; }}
     .deal-badges {{ display: flex; gap: 8px; margin-bottom: 8px; }}
     .badge-score {{ background: #fff3e0; color: #e65100; padding: 3px 10px; border-radius: 12px; font-size: 12px; font-weight: bold; }}
     .badge-cat {{ background: #e3f2fd; color: #1565c0; padding: 3px 10px; border-radius: 12px; font-size: 12px; font-weight: bold; }}
     .deal h2 {{ font-size: 1.05em; margin-bottom: 10px; color: #1d1d1f; }}
-    .price-row {{ margin-bottom: 12px; }}
-    .old-price {{ text-decoration: line-through; color: #999; font-size: 1em; }}
-    .price {{ color: #e63946; font-weight: bold; font-size: 1.3em; }}
-    .discount {{ background: #e63946; color: white; padding: 2px 8px; border-radius: 6px; font-size: 0.85em; font-weight: bold; }}
-    .econ {{ background: #e8f5e9; color: #2e7d32; padding: 2px 8px; border-radius: 6px; font-size: 0.85em; font-weight: bold; }}
-    .btn-row {{ display: flex; gap: 8px; flex-wrap: wrap; }}
-    .btn-amazon, .btn-cart, .btn-keepa, .btn-buy {{ display: inline-block; padding: 10px 14px; border-radius: 8px; text-decoration: none; font-weight: bold; transition: background 0.2s; font-size: 0.9em; }}
+    .price-row {{ margin-bottom: 12px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }}
+    .old-price {{ text-decoration: line-through; color: #999; font-size: 0.95em; }}
+    .price {{ color: #e63946; font-weight: bold; font-size: 1.35em; }}
+    .econ {{ background: #e8f5e9; color: #2e7d32; padding: 3px 10px; border-radius: 14px; font-size: 0.8em; font-weight: bold; }}
+    .btn-row {{ display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }}
+    .btn-amazon, .btn-cart, .btn-keepa, .btn-buy {{ display: flex; align-items: center; justify-content: center; padding: 12px 8px; border-radius: 10px; text-decoration: none; font-weight: bold; font-size: 0.9em; min-height: 48px; text-align: center; }}
     .btn-amazon {{ background: #ff9900; color: #111; }}
-    .btn-amazon:hover {{ background: #e68a00; }}
     .btn-buy {{ background: #22c55e; color: white; }}
-    .btn-buy:hover {{ background: #16a34a; }}
     .btn-cart {{ background: #1d1d1f; color: white; }}
-    .btn-cart:hover {{ background: #333; }}
     .btn-keepa {{ background: #2c7be5; color: white; }}
-    .btn-keepa:hover {{ background: #1a5fb4; }}
     .date {{ color: #888; font-size: 0.8em; margin-top: 10px; }}
-    .empty {{ text-align: center; padding: 40px 20px; background: white; border-radius: 12px; }}
+    .empty {{ text-align: center; padding: 40px 20px; background: white; border-radius: 16px; border: 1px solid #eee; }}
     footer {{ text-align: center; padding: 30px 15px; color: #888; font-size: 0.85em; }}
-    footer a {{ color: #ff6b35; text-decoration: none; }}
-    footer .social-links {{ display: flex; justify-content: center; gap: 12px; flex-wrap: wrap; margin: 15px 0; }}
-    footer .social-links a {{ display: inline-flex; align-items: center; gap: 6px; padding: 8px 14px; background: white; border-radius: 8px; text-decoration: none; font-weight: bold; box-shadow: 0 1px 4px rgba(0,0,0,0.08); transition: background 0.2s; }}
-    footer .social-links a:hover {{ background: #ffe8d6; }}
-    footer .disclaimer {{ font-size: 0.75em; color: #aaa; margin-top: 15px; line-height: 1.4; }}
+    footer .social-links {{ display: flex; justify-content: center; gap: 10px; flex-wrap: wrap; margin: 15px 0; }}
+    footer .social-links a {{ display: inline-flex; align-items: center; gap: 8px; padding: 10px 18px; background: white; border-radius: 20px; text-decoration: none; font-weight: 600; color: #1d1d1f; font-size: 14px; box-shadow: 0 2px 8px rgba(0,0,0,0.06); border: 1px solid #eee; }}
+    footer .social-links svg {{ width: 20px; height: 20px; flex-shrink: 0; }}
+    footer .disclaimer {{ font-size: 0.72em; color: #aaa; margin-top: 12px; line-height: 1.4; }}
+    .lightbox {{ display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.92); z-index: 9999; align-items: center; justify-content: center; padding: 20px; }}
+    .lightbox.open {{ display: flex; }}
+    .lightbox img {{ max-width: 100%; max-height: 90vh; border-radius: 8px; }}
+    .lightbox-close {{ position: absolute; top: 20px; right: 20px; background: rgba(255,255,255,0.15); color: white; border: none; width: 40px; height: 40px; border-radius: 50%; font-size: 22px; cursor: pointer; }}
+    @media (min-width: 640px) {{
+        .btn-row {{ grid-template-columns: repeat(4, 1fr); }}
+    }}
 </style>
 </head>
 <body>
+    <div class="top-accent"></div>
     <header>
-        <img src="{LOGO_URL}" alt="FlashDeal Logo" class="logo">
-        <h1><span class="bolt">⚡</span><span>FlashDeal</span><span class="bolt">⚡</span></h1>
-        <div class="niche">Maison • Cuisine • Beauté • Électroménager</div>
-        <p class="tagline">Les meilleurs bons plans, vérifiés chaque jour.</p>
+        <div class="header-row">
+            <div class="brand">
+                <img src="{LOGO_URL}" alt="FlashDeal" class="logo">
+                <div class="brand-title">FlashDeal <span class="bolt">⚡</span></div>
+            </div>
+            <button class="active-pill" onclick="document.getElementById('dealsList').scrollIntoView({{behavior:'smooth'}})">🔥 {count_label}</button>
+        </div>
+        <div class="niche-line">Maison • Cuisine • Beauté • Électroménager • Déco • Jardin • Bricolage</div>
     </header>
+    <div class="tagline-bar">Les meilleurs bons plans, vérifiés chaque jour.</div>
     <div class="container">
+        <div class="search-row">
+            <input type="text" class="search-input" id="searchInput" placeholder="Rechercher un deal...">
+            <select class="sort-select" id="sortSelect">
+                <option value="recent">Plus récent</option>
+                <option value="discount">Meilleur %</option>
+                <option value="price-asc">Prix croissant</option>
+                <option value="price-desc">Prix décroissant</option>
+            </select>
+        </div>
         <div class="filters">{filter_btns}</div>
         <div id="dealsList">{deals_html}</div>
     </div>
     <footer>
         <div class="social-links">
-            <a href="{TELEGRAM_URL}" target="_blank" rel="noopener">📢 Telegram</a>
-            <a href="{FACEBOOK_URL}" target="_blank" rel="noopener">📘 Facebook</a>
-            <a href="{INSTAGRAM_URL}" target="_blank" rel="noopener">📸 Instagram</a>
+            <a href="{TELEGRAM_URL}" target="_blank" rel="noopener">
+                <svg viewBox="0 0 24 24" fill="#26A5E4"><path d="M12 0C5.373 0 0 5.373 0 12s5.373 12 12 12 12-5.373 12-12S18.627 0 12 0zm5.562 8.161c-.18 1.897-.962 6.502-1.359 8.627-.168.9-.5 1.201-.82 1.23-.697.064-1.226-.461-1.901-.903-1.056-.692-1.653-1.123-2.678-1.799-1.185-.781-.417-1.21.258-1.911.177-.184 3.247-2.977 3.307-3.23.007-.032.014-.15-.056-.212s-.174-.041-.249-.024c-.106.024-1.793 1.139-5.062 3.345-.479.329-.913.489-1.302.481-.428-.009-1.252-.242-1.865-.442-.75-.245-1.347-.375-1.296-.79.027-.216.325-.437.893-.663 3.498-1.524 5.831-2.529 6.998-3.014 3.332-1.386 4.025-1.627 4.476-1.635.099-.002.321.023.465.141.121.099.155.232.171.325.016.094.035.308.02.475z"/></svg>
+                Telegram
+            </a>
+            <a href="{FACEBOOK_URL}" target="_blank" rel="noopener">
+                <svg viewBox="0 0 24 24" fill="#1877F2"><path d="M24 12.073c0-6.627-5.373-12-12-12s-12 5.373-12 12c0 5.99 4.388 10.954 10.125 11.854v-8.385H7.078v-3.47h3.047V9.43c0-3.007 1.792-4.669 4.533-4.669 1.312 0 2.686.235 2.686.235v2.953H15.83c-1.491 0-1.956.925-1.956 1.874v2.25h3.328l-.532 3.47h-2.796v8.385C19.612 23.027 24 18.062 24 12.073z"/></svg>
+                Facebook
+            </a>
+            <a href="{INSTAGRAM_URL}" target="_blank" rel="noopener">
+                <svg viewBox="0 0 24 24"><defs><linearGradient id="iggrad" x1="0%" y1="100%" x2="100%" y2="0%"><stop offset="0%" stop-color="#F77737"/><stop offset="50%" stop-color="#E1306C"/><stop offset="100%" stop-color="#C13584"/></linearGradient></defs><path fill="url(#iggrad)" d="M12 2.163c3.204 0 3.584.012 4.85.07 3.252.148 4.771 1.691 4.919 4.919.058 1.265.069 1.645.069 4.849 0 3.205-.012 3.584-.069 4.849-.149 3.225-1.664 4.771-4.919 4.919-1.266.058-1.644.07-4.85.07-3.204 0-3.584-.012-4.849-.07-3.26-.149-4.771-1.699-4.919-4.92-.058-1.265-.07-1.644-.07-4.849 0-3.204.013-3.583.07-4.849.149-3.227 1.664-4.771 4.919-4.919 1.266-.057 1.645-.069 4.849-.069zM12 0C8.741 0 8.333.014 7.053.072 2.695.272.273 2.69.073 7.052.014 8.333 0 8.741 0 12c0 3.259.014 3.668.072 4.948.2 4.358 2.618 6.78 6.98 6.98C8.333 23.986 8.741 24 12 24c3.259 0 3.668-.014 4.948-.072 4.354-.2 6.782-2.618 6.979-6.98.059-1.28.073-1.689.073-4.948 0-3.259-.014-3.667-.072-4.947-.196-4.354-2.617-6.78-6.979-6.98C15.668.014 15.259 0 12 0zm0 5.838a6.162 6.162 0 100 12.324 6.162 6.162 0 000-12.324zM12 16a4 4 0 110-8 4 4 0 010 8zm6.406-11.845a1.44 1.44 0 100 2.881 1.44 1.44 0 000-2.881z"/></svg>
+                Instagram
+            </a>
         </div>
         <p style="color:#aaa; font-size:0.8em; margin:10px 0;">Deals des 7 derniers jours uniquement</p>
         <p class="disclaimer">En tant que Partenaire Amazon, nous percevons une commission sur les achats éligibles.</p>
     </footer>
+
+    <div class="lightbox" id="lightbox" onclick="closeLightbox(event)">
+        <button class="lightbox-close" onclick="closeLightbox(event, true)">×</button>
+        <img id="lightboxImg" src="" alt="">
+    </div>
+
     <script>
+        // Filtre catégorie
+        let currentCat = 'all';
+        function applyFilters() {{
+            const q = (document.getElementById('searchInput').value || '').toLowerCase().trim();
+            document.querySelectorAll('.deal').forEach(d => {{
+                const catOk = (currentCat === 'all' || d.dataset.cat === currentCat);
+                const qOk = (!q || (d.dataset.title || '').includes(q));
+                d.style.display = (catOk && qOk) ? '' : 'none';
+            }});
+        }}
         document.querySelectorAll('.filter-btn').forEach(btn => {{
             btn.addEventListener('click', () => {{
                 document.querySelectorAll('.filter-btn').forEach(b => b.classList.remove('active'));
                 btn.classList.add('active');
-                const f = btn.dataset.filter;
-                document.querySelectorAll('.deal').forEach(d => {{
-                    d.style.display = (f === 'all' || d.dataset.cat === f) ? '' : 'none';
-                }});
+                currentCat = btn.dataset.filter;
+                applyFilters();
             }});
         }});
+        document.getElementById('searchInput').addEventListener('input', applyFilters);
+
+        // Tri
+        document.getElementById('sortSelect').addEventListener('change', (e) => {{
+            const mode = e.target.value;
+            const list = document.getElementById('dealsList');
+            const cards = Array.from(list.querySelectorAll('.deal'));
+            cards.sort((a, b) => {{
+                const da = parseFloat(a.dataset.discount || 0), db = parseFloat(b.dataset.discount || 0);
+                const pa = parseFloat(a.dataset.price || 0), pb = parseFloat(b.dataset.price || 0);
+                const ta = parseInt(a.dataset.ts || 0), tb = parseInt(b.dataset.ts || 0);
+                if (mode === 'discount') return db - da;
+                if (mode === 'price-asc') return pa - pb;
+                if (mode === 'price-desc') return pb - pa;
+                return tb - ta;
+            }});
+            cards.forEach(c => list.appendChild(c));
+        }});
+
+        // Lightbox
+        function openLightbox(src) {{
+            document.getElementById('lightboxImg').src = src;
+            document.getElementById('lightbox').classList.add('open');
+        }}
+        function closeLightbox(e, force) {{
+            if (force || e.target.id === 'lightbox') {{
+                document.getElementById('lightbox').classList.remove('open');
+                document.getElementById('lightboxImg').src = '';
+            }}
+        }}
     </script>
 </body>
 </html>"""
@@ -994,13 +1087,13 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ig_status = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v1.2.2</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v1.2.3</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"📸 Instagram : {ig_status}\n"
         f"📘 Facebook : {fb_status}\n"
         f"📡 Sources : {len(RSS_URLS)} flux\n\n"
-        f"/scan — scanner maintenant\n/test — test complet\n/lancement — post épinglé\n/cancel — vider la file\n/help — aide",
+        f"/scan — scanner maintenant\n/test — test complet\n/cancel — vider la file\n/help — aide",
         parse_mode=ParseMode.HTML)
 
 async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1008,35 +1101,15 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "📖 <b>Commandes</b>\n\n"
         "/scan — scanne tous les flux RSS (+ diagnostic)\n"
         "/test — test complet sur Telegram + Facebook + Instagram\n"
-        "/lancement — publie le post « Lancement officiel » + épingle\n"
         "/cancel — vide la file d'attente\n\n"
         "🤖 <b>Auto</b> : urgents immédiats, standards 8-10/12-14/18-20h, max 5/jour, validité 4h\n"
-        "🎯 <b>Nouveautés v1.2.2</b> : bouton 💳 Achat direct vert sur mini-site, URLs différenciées",
+        "🎯 <b>Nouveautés v1.2.3</b> : mini-site refondu (recherche, tri, lightbox, logos SVG)",
         parse_mode=ParseMode.HTML)
 
 async def cancel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != OWNER_ID: return
     PENDING.clear()
     await update.message.reply_text("🗑️ File vidée.")
-
-async def lancement_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if update.effective_user.id != OWNER_ID:
-        await update.message.reply_text("⛔ Réservé au propriétaire."); return
-    await update.message.reply_text("🚀 Publication du post « Lancement officiel » sur les 3 canaux...")
-    tg_text = "🚀 <b>FlashDeal est officiellement lancé !</b>\n\n⚡ Les meilleurs bons plans Amazon France, vérifiés chaque jour.\n🏠 Maison • Cuisine • Beauté • Électroménager • Déco • Jardin • Bricolage\n\nChaque jour, on sélectionne pour vous les meilleures promos Amazon :\n✅ Deals vérifiés à la main\n✅ Prix en temps réel\n✅ Liens directs vers Amazon\n\n📢 Canal : @FlashDealFr\n🌐 Site : flashdeal-bot.onrender.com/deals\n📸 Insta : instagram.com/flashdeal.officiel\n\nRejoignez-nous et ne ratez plus aucune bonne affaire ! 🔥"
-    fb_text = "🚀 FlashDeal est officiellement lancé !\n\n⚡ Les meilleurs bons plans Amazon France, vérifiés chaque jour.\n🏠 Maison • Cuisine • Beauté • Électroménager • Déco • Jardin • Bricolage\n\nChaque jour, on sélectionne pour vous les meilleures promos Amazon :\n✅ Deals vérifiés à la main\n✅ Prix en temps réel\n✅ Liens directs vers Amazon\n\n" + f"🌐 Site : {SITE_URL}\n📸 Insta : {INSTAGRAM_URL}\n📢 Telegram : {TELEGRAM_URL}\n\nRejoignez-nous et ne ratez plus aucune bonne affaire ! 🔥\n\n#bonplan #dealdujour #flashdeal #promo #bonsplans #amazonfrance"
-    ig_text = "🚀 FlashDeal est officiellement lancé !\n\n⚡ Les meilleurs bons plans Amazon France, vérifiés chaque jour.\n🏠 Maison • Cuisine • Beauté • Électroménager\n\n🔗 Lien en bio pour découvrir tous les deals !\n\n#bonplan #dealdujour #flashdeal #promo #bonsplans #amazonfrance"
-    tg_ok = False
-    try:
-        sent = await context.bot.send_photo(chat_id=CHANNEL_ID, photo=BANNER_URL, caption=tg_text, parse_mode=ParseMode.HTML)
-        await context.bot.pin_chat_message(chat_id=CHANNEL_ID, message_id=sent.message_id, disable_notification=False)
-        tg_ok = True
-        print(f"✅ Lancement publié + épinglé sur Telegram : {sent.message_id}", flush=True)
-    except Exception as e: print(f"⚠️ Lancement TG : {e}", flush=True)
-    fb_ok = publish_to_facebook_banner(fb_text)
-    ig_ok = publish_to_instagram_banner(ig_text)
-    report = f"🚀 <b>Post « Lancement officiel » publié</b>\n\n📢 Telegram : {'✅ (épinglé)' if tg_ok else '❌'}\n📘 Facebook : {'✅' if fb_ok else '❌'}\n📸 Instagram : {'✅' if ig_ok else '❌'}"
-    await update.message.reply_text(report, parse_mode=ParseMode.HTML)
 
 async def scan_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != OWNER_ID:
@@ -1163,7 +1236,7 @@ async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
 # ---------- MAIN ----------
 def main():
     threading.Thread(target=run_health_server, daemon=True).start()
-    print("🤖 FlashDeal v1.2.2 en écoute...", flush=True)
+    print("🤖 FlashDeal v1.2.3 en écoute...", flush=True)
     db_init()
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_ok = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
@@ -1177,7 +1250,6 @@ def main():
     app.add_handler(CommandHandler("help", help_cmd))
     app.add_handler(CommandHandler("scan", scan_cmd))
     app.add_handler(CommandHandler("test", test_cmd))
-    app.add_handler(CommandHandler("lancement", lancement_cmd))
     app.add_handler(CommandHandler("cancel", cancel_cmd))
     app.add_handler(CallbackQueryHandler(on_callback))
     if app.job_queue:
