@@ -472,7 +472,7 @@ def publish_to_facebook(deal: dict, image_url: str | None) -> bool:
     except Exception as e:
         print(f"⚠️ Exception Facebook : {e}", flush=True); return False
 
-# ---------- SERVEUR HTTP (v1.2.7) ----------
+# ---------- SERVEUR HTTP (v1.2.8) ----------
 class HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         ua = self.headers.get("User-Agent", "") or ""
@@ -1056,7 +1056,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ig_status = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v1.2.7</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v1.2.8</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"📸 Instagram : {ig_status}\n"
@@ -1072,7 +1072,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/test — test complet sur Telegram + Facebook + Instagram\n"
         "/cancel — vide la file d'attente\n\n"
         "🤖 <b>Auto</b> : urgents immédiats, standards 8-10/12-14/18-20h, max 5/jour, validité 4h\n"
-        "🎯 <b>v1.2.7</b> : mémo Story Instagram sans image (récupère l'image depuis Telegram)",
+        "🎯 <b>v1.2.8</b> : fix query.answer trop vieux + mémo Story Instagram sans image",
         parse_mode=ParseMode.HTML)
 
 async def cancel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1111,11 +1111,13 @@ async def test_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # ---------- CALLBACKS ----------
 async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
-    await query.answer()
+    try:
+        await query.answer()
+    except Exception as e:
+        print(f"⚠️ query.answer ignoré : {e}", flush=True)
     data = query.data
     if ":" not in data: return
     action, uid = data.split(":", 1)
-    # Story Instagram : suppression simple
     if action == "story_done":
         try: await query.message.delete()
         except Exception: pass
@@ -1133,10 +1135,24 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         final_image = composite or image
         caption = build_caption(deal)
         try:
-            if final_image:
+            # Publication Telegram : si final_image est base64, on l'envoie en BytesIO
+            if final_image and final_image.startswith("data:image"):
+                try:
+                    b64_data = final_image.split(",", 1)[1]
+                    photo_bytes = io.BytesIO(base64.b64decode(b64_data))
+                    photo_bytes.name = "deal.png"
+                    await context.bot.send_photo(chat_id=CHANNEL_ID, photo=photo_bytes, caption=caption, parse_mode=ParseMode.HTML, reply_markup=build_keyboard(deal))
+                except Exception as e:
+                    print(f"⚠️ send_photo BytesIO échoué ({e}), fallback URL image", flush=True)
+                    if image:
+                        await context.bot.send_photo(chat_id=CHANNEL_ID, photo=image, caption=caption, parse_mode=ParseMode.HTML, reply_markup=build_keyboard(deal))
+                    else:
+                        await context.bot.send_message(chat_id=CHANNEL_ID, text=caption, parse_mode=ParseMode.HTML, reply_markup=build_keyboard(deal))
+            elif final_image:
                 await context.bot.send_photo(chat_id=CHANNEL_ID, photo=final_image, caption=caption, parse_mode=ParseMode.HTML, reply_markup=build_keyboard(deal))
             else:
                 await context.bot.send_message(chat_id=CHANNEL_ID, text=caption, parse_mode=ParseMode.HTML, reply_markup=build_keyboard(deal))
+
             ig_ok = publish_to_instagram(deal, image) if (IG_USER_ID and IG_ACCESS_TOKEN and image) else False
             fb_ok = publish_to_facebook(deal, final_image) if (FB_PAGE_ID and FB_PAGE_TOKEN) else False
             db_save_published(deal, final_image)
@@ -1152,7 +1168,8 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if IG_USER_ID and IG_ACCESS_TOKEN: msg += " + Instagram ✅" if ig_ok else " (Instagram ❌)"
             if FB_PAGE_ID and FB_PAGE_TOKEN: msg += " + Facebook ✅" if fb_ok else " (Facebook ❌)"
             await context.bot.send_message(chat_id=MOD_GROUP_ID, text=msg)
-            # Message Story Instagram (option A - sans image)
+
+            # Mémo Story Instagram (option A - sans image)
             if IG_USER_ID and IG_ACCESS_TOKEN and ig_ok:
                 story_lines = [f"🔥 {deal['title'][:60]}"]
                 if deal.get("price"):
@@ -1242,7 +1259,7 @@ async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
 # ---------- MAIN ----------
 def main():
     threading.Thread(target=run_health_server, daemon=True).start()
-    print("🤖 FlashDeal v1.2.7 en écoute...", flush=True)
+    print("🤖 FlashDeal v1.2.8 en écoute...", flush=True)
     db_init()
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_ok = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
