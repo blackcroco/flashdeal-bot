@@ -87,6 +87,15 @@ BLACKLIST_KEYWORDS = [
     "xbox", "nintendo", "switch", "gta", "call of duty", "fifa", "jeu pc",
     "jeu switch", "jeu xbox", "jeu playstation",
     "film", "série tv", "coffret collector",
+    # v1.2.12 : blacklist high-tech / gaming
+    "alienware", "pc portable", "ordinateur portable", "laptop", "chromebook",
+    "pc gamer", "pc gaming", "gaming", "gamer", "souris gamer", "clavier gamer",
+    "casque gamer", "écran gamer", "ecran gamer", "carte graphique", "processeur",
+    "nvidia", "geforce", "rtx ", "gtx ", "radeon", "core i7", "core i9", "ryzen",
+    "macbook", "tablette graphique", "disque dur interne", "ssd interne",
+    "barrette mémoire", "barrette memoire", "unité centrale", "unite centrale",
+    "pc bureau", "pc fixe", "msi ", "rog ", "razer blade", "framework laptop",
+    "barrette ram", "ram ddr",
 ]
 URGENT_KEYWORDS = [
     "flash", "erreur de prix", "erreur prix", "stock limité", "stock limite",
@@ -134,14 +143,9 @@ PRODUCT_HASHTAGS = [
     (["arrosage"], "#arrosage"),
     (["radiateur"], "#radiateur"),
     (["ventilateur"], "#ventilateur"),
-    (["adaptateur"], "#adaptateur"),
-    (["câble", "cable"], "#cable"),
-    (["usb"], "#usb"),
     (["batterie externe", "powerbank"], "#batterieexterne"),
     (["enceinte", "haut-parleur"], "#enceinte"),
     (["casque"], "#casque"),
-    (["souris"], "#souris"),
-    (["clavier"], "#clavier"),
     (["montre connectée", "smartwatch"], "#montreconnectee"),
 ]
 
@@ -158,7 +162,7 @@ KNOWN_BRANDS = [
     "magimix", "kitchenaid", "smeg", "electrolux", "aeg",
     "braun", "oral-b", "oralb", "gillette", "babyliss", "remington",
     "calor", "vital", "beko", "candy", "haier", "hisense", "tcl", "huawei",
-    "oppo", "oneplus", "google", "ring", "eufy", "roborock",
+    "oppo", "oneplus", "google", "ring", "eufy", "roborock", "alienware",
 ]
 
 def get_hashtags(title: str, category: str = "") -> str:
@@ -524,10 +528,16 @@ def build_social_caption(deal: dict, platform: str = "instagram") -> str:
         except ValueError: pass
     lines.append("")
     if platform == "facebook":
-        lines.append(f"🛒 Voir tous les deals : {SITE_URL}")
+        lines.append(f"👉 Voir l'offre Amazon : {deal['affiliate_url']}")
+        lines.append("(Lien affilié Amazon)")
+        lines.append("")
+        lines.append(f"🌐 Voir tous les deals : {SITE_URL}")
         lines.append(f"📸 Insta : {INSTAGRAM_URL}")
         lines.append(f"📢 Telegram : {TELEGRAM_URL}")
     else:
+        lines.append(f"👉 Voir l'offre Amazon : {deal['affiliate_url']}")
+        lines.append("(Lien affilié Amazon)")
+        lines.append("")
         lines.append("🔗 Lien en bio pour en profiter !")
     lines.append("")
     lines.append(get_hashtags(deal["title"], category))
@@ -569,7 +579,7 @@ def publish_to_facebook(deal: dict, image_url: str | None) -> bool:
     except Exception as e:
         print(f"⚠️ Exception Facebook : {e}", flush=True); return False
 
-# ---------- SERVEUR HTTP (v1.2.11) ----------
+# ---------- SERVEUR HTTP (v1.2.12) ----------
 class HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         ua = self.headers.get("User-Agent", "") or ""
@@ -1060,7 +1070,6 @@ def build_keyboard(deal: dict) -> InlineKeyboardMarkup:
     if _is_valid_http(cart_add): row3.append(InlineKeyboardButton("🛒 Ajouter au panier", url=cart_add))
     if _is_valid_http(keepa_url): row3.append(InlineKeyboardButton("📊 Historique prix", url=keepa_url))
     if row3: buttons.append(row3)
-    # FIX v1.2.11 : encodage URL pour le bouton Partager (évite Button_url_invalid)
     aff = deal.get("affiliate_url", "")
     if _is_valid_http(aff):
         share_url = quote(aff, safe="")
@@ -1165,7 +1174,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ig_status = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v1.2.11</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v1.2.12</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"📸 Instagram : {ig_status}\n"
@@ -1181,7 +1190,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/test — test complet sur Telegram + Facebook + Instagram\n"
         "/cancel — vide la file d'attente\n\n"
         "🤖 <b>Auto</b> : urgents immédiats, standards 8-10/12-14/18-20h, max 5/jour, validité 4h\n"
-        "🎯 <b>v1.2.11</b> : fix Button_url_invalid + hashtags dynamiques (5 max)",
+        "🎯 <b>v1.2.12</b> : 🌐 + lien Amazon cliquable + blacklist high-tech",
         parse_mode=ParseMode.HTML)
 
 async def cancel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1367,7 +1376,7 @@ async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
 # ---------- MAIN ----------
 def main():
     threading.Thread(target=run_health_server, daemon=True).start()
-    print("🤖 FlashDeal v1.2.11 en écoute...", flush=True)
+    print("🤖 FlashDeal v1.2.12 en écoute...", flush=True)
     db_init()
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_ok = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
