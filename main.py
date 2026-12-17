@@ -472,7 +472,7 @@ def publish_to_facebook(deal: dict, image_url: str | None) -> bool:
     except Exception as e:
         print(f"⚠️ Exception Facebook : {e}", flush=True); return False
 
-# ---------- SERVEUR HTTP (v1.2.6) ----------
+# ---------- SERVEUR HTTP (v1.2.7) ----------
 class HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         ua = self.headers.get("User-Agent", "") or ""
@@ -1056,7 +1056,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ig_status = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v1.2.6</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v1.2.7</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"📸 Instagram : {ig_status}\n"
@@ -1072,7 +1072,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/test — test complet sur Telegram + Facebook + Instagram\n"
         "/cancel — vide la file d'attente\n\n"
         "🤖 <b>Auto</b> : urgents immédiats, standards 8-10/12-14/18-20h, max 5/jour, validité 4h\n"
-        "🎯 <b>v1.2.6</b> : message Story Instagram automatique après publication",
+        "🎯 <b>v1.2.7</b> : mémo Story Instagram sans image (récupère l'image depuis Telegram)",
         parse_mode=ParseMode.HTML)
 
 async def cancel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1152,7 +1152,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if IG_USER_ID and IG_ACCESS_TOKEN: msg += " + Instagram ✅" if ig_ok else " (Instagram ❌)"
             if FB_PAGE_ID and FB_PAGE_TOKEN: msg += " + Facebook ✅" if fb_ok else " (Facebook ❌)"
             await context.bot.send_message(chat_id=MOD_GROUP_ID, text=msg)
-            # Message Story Instagram (option A)
+            # Message Story Instagram (option A - sans image)
             if IG_USER_ID and IG_ACCESS_TOKEN and ig_ok:
                 story_lines = [f"🔥 {deal['title'][:60]}"]
                 if deal.get("price"):
@@ -1170,10 +1170,10 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     f"📝 <b>Texte à copier :</b>\n<code>{html.escape(story_text)}</code>\n\n"
                     f"🔗 <b>Lien Amazon (appui long = copier) :</b>\n<code>{deal['affiliate_url']}</code>\n\n"
                     f"👉 <b>Étapes :</b>\n"
-                    f"1. Ouvre Instagram → Story\n"
-                    f"2. Sélectionne l'image du deal\n"
-                    f"3. Ajoute l'autocollant Lien\n"
-                    f"4. Colle le lien ci-dessus\n"
+                    f"1. Récupère l'image composite depuis le post @FlashDealFr (appui long → Enregistrer)\n"
+                    f"2. Ouvre Instagram → Créer une Story → sélectionne l'image\n"
+                    f"3. Ajoute l'autocollant Lien → colle le lien ci-dessus\n"
+                    f"4. Ajoute le texte ci-dessus\n"
                     f"5. Publie\n\n"
                     f"Quand c'est fait, clique sur 🎯 pour supprimer ce message."
                 )
@@ -1181,10 +1181,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     [InlineKeyboardButton("🎯 Story publiée", callback_data=f"story_done:{deal['id']}")],
                 ])
                 try:
-                    if final_image:
-                        await context.bot.send_photo(chat_id=MOD_GROUP_ID, photo=final_image, caption=story_caption, parse_mode=ParseMode.HTML, reply_markup=story_keyboard)
-                    else:
-                        await context.bot.send_message(chat_id=MOD_GROUP_ID, text=story_caption, parse_mode=ParseMode.HTML, reply_markup=story_keyboard)
+                    await context.bot.send_message(chat_id=MOD_GROUP_ID, text=story_caption, parse_mode=ParseMode.HTML, reply_markup=story_keyboard)
                 except Exception as e:
                     print(f"⚠️ envoi story memo : {e}", flush=True)
         except Exception as e: await query.message.reply_text(f"❌ Erreur : {e}")
@@ -1245,7 +1242,7 @@ async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
 # ---------- MAIN ----------
 def main():
     threading.Thread(target=run_health_server, daemon=True).start()
-    print("🤖 FlashDeal v1.2.6 en écoute...", flush=True)
+    print("🤖 FlashDeal v1.2.7 en écoute...", flush=True)
     db_init()
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_ok = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
