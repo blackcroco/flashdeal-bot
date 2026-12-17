@@ -165,7 +165,7 @@ KNOWN_BRANDS = [
     "magimix", "kitchenaid", "smeg", "electrolux", "aeg",
     "braun", "oral-b", "oralb", "gillette", "babyliss", "remington",
     "calor", "vital", "beko", "candy", "haier", "hisense", "tcl", "huawei",
-    "oppo", "oneplus", "google", "ring", "eufy", "roborock", "alienware",
+    "oppo", "oneplus", "google", "ring", "eufy", "roborock", "alienware", "wellent",
 ]
 
 def get_hashtags(title: str, category: str = "") -> str:
@@ -597,7 +597,7 @@ def publish_to_facebook(deal: dict, image_url: str | None) -> bool:
     except Exception as e:
         print(f"⚠️ Exception Facebook : {e}", flush=True); return False
 
-# ---------- SERVEUR HTTP (v1.2.16) ----------
+# ---------- SERVEUR HTTP (v1.2.17) ----------
 class HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         ua = self.headers.get("User-Agent", "") or ""
@@ -695,7 +695,7 @@ class HealthHandler(BaseHTTPRequestHandler):
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>FlashDeal — Bons plans</title>
 <meta property="og:title" content="FlashDeal — Bons plans Amazon">
-<meta property="og:description" content="Maison • Cuisine • Beauté • Électroménager — Les meilleurs bons plans vérifiés chaque jour.">
+<meta property="og:description" content="Maison • Cuisine • Beauté • Déco — Les meilleurs bons plans vérifiés chaque jour.">
 <meta property="og:image" content="{BANNER_URL}">
 <meta property="og:url" content="{SITE_URL}">
 <meta property="og:type" content="website">
@@ -770,7 +770,7 @@ class HealthHandler(BaseHTTPRequestHandler):
             </div>
             <button class="active-pill" onclick="document.getElementById('dealsList').scrollIntoView({{behavior:'smooth'}})">🔥 {count_label}</button>
         </div>
-        <div class="niche-line">Maison • Cuisine • Beauté • Électroménager • Déco • Jardin • Bricolage</div>
+        <div class="niche-line">Maison • Cuisine • Beauté • Déco</div>
     </header>
     <div class="tagline-bar">Les meilleurs bons plans, vérifiés chaque jour.</div>
     <div class="container">
@@ -1198,7 +1198,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ig_status = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v1.2.16</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v1.2.17</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"📸 Instagram : {ig_status}\n"
@@ -1214,7 +1214,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/test — test complet sur Telegram + Facebook + Instagram\n"
         "/cancel — vide la file d'attente\n\n"
         "🤖 <b>Auto</b> : urgents immédiats, standards 8-10/12-14/18-20h, max 5/jour, validité 4h\n"
-        "🎯 <b>v1.2.16</b> : fix Instagram FINISHED + 6 flux niche",
+        "🎯 <b>v1.2.17</b> : 4 niches partout (Maison • Cuisine • Beauté • Déco)",
         parse_mode=ParseMode.HTML)
 
 async def cancel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1400,7 +1400,7 @@ async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
 # ---------- MAIN ----------
 def main():
     threading.Thread(target=run_health_server, daemon=True).start()
-    print("🤖 FlashDeal v1.2.16 en écoute...", flush=True)
+    print("🤖 FlashDeal v1.2.17 en écoute...", flush=True)
     db_init()
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_ok = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
