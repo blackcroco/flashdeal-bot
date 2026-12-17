@@ -10,6 +10,7 @@ import threading
 from datetime import datetime, timedelta, date
 from zoneinfo import ZoneInfo
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import quote
 
 import feedparser
 import requests
@@ -154,21 +155,16 @@ KNOWN_BRANDS = [
     "le petit marseillais", "yves rocher", "rituals", "the body shop",
     "sephora", "dior", "chanel", "hermes", "gucci", "pampers", "huggies",
     "tassimo", "nescafe", "senseo", "delonghi", "de'longhi", "krups",
-    "magimix", "kitchenaid", "smeg", "whirlpool", "electrolux", "aeg",
-    "braun", "oral-b", "oralb", "gillette", "philips", "babyliss", "remington",
+    "magimix", "kitchenaid", "smeg", "electrolux", "aeg",
+    "braun", "oral-b", "oralb", "gillette", "babyliss", "remington",
     "calor", "vital", "beko", "candy", "haier", "hisense", "tcl", "huawei",
-    "oppo", "oneplus", "google", "amazon", "ring", "eufy", "roborock",
+    "oppo", "oneplus", "google", "ring", "eufy", "roborock",
 ]
 
 def get_hashtags(title: str, category: str = "") -> str:
-    """Génère 5 hashtags max adaptés au produit : générique + catégorie + produit + marque + géo."""
     title_lower = (title or "").lower()
     tags = []
-
-    # 1. Générique (toujours)
     tags.append("#bonplan")
-
-    # 2. Catégorie (toujours si détectée)
     cat_tag_map = {
         "Cuisine": "#cuisine",
         "Beauté": "#beaute",
@@ -180,8 +176,6 @@ def get_hashtags(title: str, category: str = "") -> str:
     }
     if category and category in cat_tag_map:
         tags.append(cat_tag_map[category])
-
-    # 3. Produit spécifique (premier match)
     product_tag = None
     for keywords, tag in PRODUCT_HASHTAGS:
         if any(kw in title_lower for kw in keywords):
@@ -189,8 +183,6 @@ def get_hashtags(title: str, category: str = "") -> str:
             break
     if product_tag and product_tag not in tags:
         tags.append(product_tag)
-
-    # 4. Marque (premier match)
     brand_tag = None
     for brand in KNOWN_BRANDS:
         if brand in title_lower:
@@ -198,14 +190,11 @@ def get_hashtags(title: str, category: str = "") -> str:
             break
     if brand_tag and brand_tag not in tags:
         tags.append(brand_tag)
-
-    # 5. Fallback / géo : compléter jusqu'à 5
     fillers = ["#bonsplans", "#dealdujour", "#promo", "#amazonfrance"]
     while len(tags) < 5 and fillers:
         filler = fillers.pop(0)
         if filler not in tags:
             tags.append(filler)
-
     return " ".join(tags[:5])
 
 QUOTA_MAX_STANDARD = 5
@@ -580,7 +569,7 @@ def publish_to_facebook(deal: dict, image_url: str | None) -> bool:
     except Exception as e:
         print(f"⚠️ Exception Facebook : {e}", flush=True); return False
 
-# ---------- SERVEUR HTTP (v1.2.10) ----------
+# ---------- SERVEUR HTTP (v1.2.11) ----------
 class HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         ua = self.headers.get("User-Agent", "") or ""
@@ -1053,21 +1042,33 @@ def build_caption(deal: dict) -> str:
     lines.append(f"🔗 <a href='{deal['affiliate_url']}'>Voir sur Amazon</a>")
     return "\n".join(lines)
 
+def _is_valid_http(url: str) -> bool:
+    return bool(url) and (url.startswith("http://") or url.startswith("https://"))
+
 def build_keyboard(deal: dict) -> InlineKeyboardMarkup:
-    buttons = [[InlineKeyboardButton("👀 Voir le deal", url=deal["affiliate_url"])]]
+    buttons = []
+    if _is_valid_http(deal.get("affiliate_url", "")):
+        buttons.append([InlineKeyboardButton("👀 Voir le deal", url=deal["affiliate_url"])])
     asin = deal.get("asin", "")
     amazon_url = deal.get("amazon_url", "")
     cart_direct = build_cart_url(asin, amazon_url, ref="flashdeal_direct")
     cart_add = build_cart_url(asin, amazon_url, ref="flashdeal_cart")
-    if cart_direct:
+    if _is_valid_http(cart_direct):
         buttons.append([InlineKeyboardButton("💳 Achat direct", url=cart_direct)])
     keepa_url = build_keepa_url(asin, amazon_url)
     row3 = []
-    if cart_add: row3.append(InlineKeyboardButton("🛒 Ajouter au panier", url=cart_add))
-    if keepa_url: row3.append(InlineKeyboardButton("📊 Historique prix", url=keepa_url))
+    if _is_valid_http(cart_add): row3.append(InlineKeyboardButton("🛒 Ajouter au panier", url=cart_add))
+    if _is_valid_http(keepa_url): row3.append(InlineKeyboardButton("📊 Historique prix", url=keepa_url))
     if row3: buttons.append(row3)
-    share_text = f"🔥 {deal['title'][:80]} — {deal.get('price','')} € {deal.get('affiliate_url','')}"
-    buttons.append([InlineKeyboardButton("📤 Partager", url=f"https://t.me/share/url?url={deal.get('affiliate_url','')}&text={share_text}")])
+    # FIX v1.2.11 : encodage URL pour le bouton Partager (évite Button_url_invalid)
+    aff = deal.get("affiliate_url", "")
+    if _is_valid_http(aff):
+        share_url = quote(aff, safe="")
+        raw_text = f"🔥 {deal['title'][:80]} — {deal.get('price','')} €"
+        share_text = quote(raw_text, safe="")
+        buttons.append([InlineKeyboardButton("📤 Partager", url=f"https://t.me/share/url?url={share_url}&text={share_text}")])
+    if not buttons:
+        buttons.append([InlineKeyboardButton("🔗 Voir", url=SITE_URL)])
     return InlineKeyboardMarkup(buttons)
 
 def parse_feed(url: str, stats: dict | None = None) -> list[dict]:
@@ -1164,7 +1165,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ig_status = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v1.2.10</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v1.2.11</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"📸 Instagram : {ig_status}\n"
@@ -1180,7 +1181,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/test — test complet sur Telegram + Facebook + Instagram\n"
         "/cancel — vide la file d'attente\n\n"
         "🤖 <b>Auto</b> : urgents immédiats, standards 8-10/12-14/18-20h, max 5/jour, validité 4h\n"
-        "🎯 <b>v1.2.10</b> : hashtags dynamiques (5 max, adaptés au produit + marque)",
+        "🎯 <b>v1.2.11</b> : fix Button_url_invalid + hashtags dynamiques (5 max)",
         parse_mode=ParseMode.HTML)
 
 async def cancel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1366,7 +1367,7 @@ async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
 # ---------- MAIN ----------
 def main():
     threading.Thread(target=run_health_server, daemon=True).start()
-    print("🤖 FlashDeal v1.2.10 en écoute...", flush=True)
+    print("🤖 FlashDeal v1.2.11 en écoute...", flush=True)
     db_init()
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_ok = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
