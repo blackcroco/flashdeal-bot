@@ -499,7 +499,7 @@ def publish_to_facebook_banner(caption: str) -> bool:
     except Exception as e:
         print(f"⚠️ Exception FB banner : {e}", flush=True); return False
 
-# ---------- SERVEUR HTTP (v1.2.4) ----------
+# ---------- SERVEUR HTTP (v1.2.5) ----------
 class HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         ua = self.headers.get("User-Agent", "") or ""
@@ -707,7 +707,6 @@ class HealthHandler(BaseHTTPRequestHandler):
     </div>
 
     <script>
-        // Filtre catégorie
         let currentCat = 'all';
         function applyFilters() {{
             const q = (document.getElementById('searchInput').value || '').toLowerCase().trim();
@@ -727,7 +726,6 @@ class HealthHandler(BaseHTTPRequestHandler):
         }});
         document.getElementById('searchInput').addEventListener('input', applyFilters);
 
-        // Tri
         document.getElementById('sortSelect').addEventListener('change', (e) => {{
             const mode = e.target.value;
             const list = document.getElementById('dealsList');
@@ -744,7 +742,6 @@ class HealthHandler(BaseHTTPRequestHandler):
             cards.forEach(c => list.appendChild(c));
         }});
 
-        // Lightbox
         function openLightbox(src) {{
             document.getElementById('lightboxImg').src = src;
             document.getElementById('lightbox').classList.add('open');
@@ -1054,14 +1051,14 @@ def parse_all_feeds(stats: dict | None = None) -> list[dict]:
     return all_deals
 
 # ---------- ENVOI DEALS ----------
-async def send_deal_to_moderation(context: ContextTypes.DEFAULT_TYPE, deal: dict):
+async def send_deal_to_moderation(context: ContextTypes.DEFAULT_TYPE, deal: dict, force: bool = False):
     urgent = is_urgent(deal)
     standard_count, _ = db_get_today_stats()
-    if not urgent and standard_count >= QUOTA_MAX_STANDARD:
+    if not urgent and not force and standard_count >= QUOTA_MAX_STANDARD:
         print("⏸️ Quota standard atteint", flush=True); return
-    if not urgent and not in_slot():
+    if not urgent and not force and not in_slot():
         print("⏸️ Hors créneau", flush=True); return
-    if urgent and is_night():
+    if urgent and is_night() and not force:
         uid = f"night-{deal['id'][-8:]}"
         db_mark_seen(deal["id"]); db_save_pending(uid, deal, True)
         print("🌙 Deal urgent stocké pour 8h", flush=True); return
@@ -1086,7 +1083,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ig_status = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v1.2.4</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v1.2.5</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"📸 Instagram : {ig_status}\n"
@@ -1098,11 +1095,11 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         "📖 <b>Commandes</b>\n\n"
-        "/scan — scanne tous les flux RSS (+ diagnostic)\n"
+        "/scan — scanne tous les flux RSS (+ diagnostic, force l'envoi)\n"
         "/test — test complet sur Telegram + Facebook + Instagram\n"
         "/cancel — vide la file d'attente\n\n"
         "🤖 <b>Auto</b> : urgents immédiats, standards 8-10/12-14/18-20h, max 5/jour, validité 4h\n"
-        "🎯 <b>v1.2.4</b> : éclairs header ⚡ + mini-site refondu (recherche, tri, lightbox, logos SVG)",
+        "🎯 <b>v1.2.5</b> : /scan force l'envoi même hors créneau",
         parse_mode=ParseMode.HTML)
 
 async def cancel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1113,7 +1110,7 @@ async def cancel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def scan_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != OWNER_ID:
         await update.message.reply_text("⛔ Réservé au propriétaire."); return
-    await update.message.reply_text("🔎 Scan des flux en cours...")
+    await update.message.reply_text("🔎 Scan des flux en cours (mode forcé, envoi immédiat)...")
     stats = {"total": 0, "no_amazon": 0, "already_seen": 0, "not_niche": 0}
     deals = parse_all_feeds(stats)
     diagnostic = f"📊 <b>Diagnostic scan</b>\n\n📥 Entrées RSS lues : {stats['total']}\n🔗 Sans lien Amazon : {stats['no_amazon']}\n👁️ Déjà vus : {stats['already_seen']}\n🚫 Hors niche : {stats['not_niche']}\n✅ Nouveaux deals niche : {len(deals)}"
@@ -1121,7 +1118,7 @@ async def scan_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(f"Aucun nouveau deal dans la niche.\n\n{diagnostic}", parse_mode=ParseMode.HTML); return
     sent = 0
     for deal in deals[:15]:
-        await send_deal_to_moderation(context, deal); sent += 1
+        await send_deal_to_moderation(context, deal, force=True); sent += 1
     await update.message.reply_text(f"✅ {sent} deal(s) envoyé(s) en modération.\n\n{diagnostic}", parse_mode=ParseMode.HTML)
 
 async def test_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1235,7 +1232,7 @@ async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
 # ---------- MAIN ----------
 def main():
     threading.Thread(target=run_health_server, daemon=True).start()
-    print("🤖 FlashDeal v1.2.4 en écoute...", flush=True)
+    print("🤖 FlashDeal v1.2.5 en écoute...", flush=True)
     db_init()
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_ok = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
