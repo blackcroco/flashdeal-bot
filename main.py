@@ -664,7 +664,8 @@ def publish_to_facebook(deal: dict, image_url: str | None) -> bool:
         print(f"⚠️ Erreur publish FB : status={r.status_code} data={data}", flush=True); return False
     except Exception as e:
         print(f"⚠️ Exception Facebook : {e}", flush=True); return False
-        # ---------- SERVEUR HTTP ----------
+
+# ---------- SERVEUR HTTP ----------
 class HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         ua = self.headers.get("User-Agent", "") or ""
@@ -680,7 +681,7 @@ class HealthHandler(BaseHTTPRequestHandler):
             robots = (
                 "User-agent: *\n"
                 "Allow: /\n"
-                f"Sitemap: https://flashdeal-bot.onrender.com/sitemap.xml\n"
+                "Sitemap: https://flashdeal-bot.onrender.com/sitemap.xml\n"
             )
             self.send_response(200)
             self.send_header("Content-Type", "text/plain; charset=utf-8")
@@ -689,20 +690,12 @@ class HealthHandler(BaseHTTPRequestHandler):
             self.wfile.write(robots.encode("utf-8"))
             return
 
-        # ---------- SITEMAP.XML ----------
+        # ---------- SITEMAP.XML (version corrigée : uniquement la page principale) ----------
         if self.path == "/sitemap.xml":
-            deals = db_get_published(100)
             now_iso = paris_now().strftime("%Y-%m-%dT%H:%M:%S+01:00")
             urls = [
                 f"<url><loc>{SITE_URL}/</loc><lastmod>{now_iso}</lastmod><changefreq>hourly</changefreq><priority>1.0</priority></url>"
             ]
-            for d in deals:
-                deal_id = d.get("deal_id") or ""
-                if not deal_id:
-                    continue
-                urls.append(
-                    f"<url><loc>{SITE_URL}/?deal={quote(deal_id)}</loc><lastmod>{now_iso}</lastmod><changefreq>daily</changefreq><priority>0.8</priority></url>"
-                )
             sitemap = (
                 '<?xml version="1.0" encoding="UTF-8"?>\n'
                 '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
