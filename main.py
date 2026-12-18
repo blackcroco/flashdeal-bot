@@ -171,39 +171,55 @@ KNOWN_BRANDS = [
 ]
 
 def get_hashtags(title: str, category: str = "") -> str:
+    """
+    Génère 5 hashtags max, TOUJOURS uniques (aucun doublon).
+    Ordre : #bonplanfrance (toujours) + catégorie + produit + marque + fillers.
+    """
     title_lower = (title or "").lower()
     tags = []
-    tags.append("#bonplan")
+    seen = set()
+
+    def add_tag(t: str):
+        t_clean = (t or "").strip()
+        if t_clean and t_clean not in seen:
+            seen.add(t_clean)
+            tags.append(t_clean)
+
+    # 1. Hashtag de base (toujours en premier)
+    add_tag("#bonplanfrance")
+
+    # 2. Hashtag de catégorie
     cat_tag_map = {
-        "Cuisine": "#cuisine",
-        "Beauté": "#beaute",
+        "Cuisine": "#cuisinefr",
+        "Beauté": "#beauteFr",
         "Électroménager": "#electromenager",
-        "Jardin": "#jardin",
-        "Bricolage": "#bricolage",
-        "Déco": "#deco",
-        "Maison": "#maison",
+        "Jardin": "#jardinfr",
+        "Bricolage": "#bricolagefr",
+        "Déco": "#decofr",
+        "Maison": "#maisonfr",
     }
     if category and category in cat_tag_map:
-        tags.append(cat_tag_map[category])
-    product_tag = None
+        add_tag(cat_tag_map[category])
+
+    # 3. Hashtag produit
     for keywords, tag in PRODUCT_HASHTAGS:
         if any(kw in title_lower for kw in keywords):
-            product_tag = tag
+            add_tag(tag)
             break
-    if product_tag and product_tag not in tags:
-        tags.append(product_tag)
-    brand_tag = None
+
+    # 4. Hashtag marque
     for brand in KNOWN_BRANDS:
         if brand in title_lower:
-            brand_tag = "#" + re.sub(r"[^a-z0-9]", "", brand)
+            add_tag("#" + re.sub(r"[^a-z0-9]", "", brand))
             break
-    if brand_tag and brand_tag not in tags:
-        tags.append(brand_tag)
-    fillers = ["#bonsplans", "#dealdujour", "#promo", "#amazonfrance"]
-    while len(tags) < 5 and fillers:
-        filler = fillers.pop(0)
-        if filler not in tags:
-            tags.append(filler)
+
+    # 5. Fillers (compléter jusqu'à 5, sans doublon)
+    fillers = ["#dealdujour", "#bonsplans", "#amazonfrance", "#bonnesaffaires"]
+    for filler in fillers:
+        if len(tags) >= 5:
+            break
+        add_tag(filler)
+
     return " ".join(tags[:5])
 
 QUOTA_MAX_STANDARD = 5
@@ -1404,7 +1420,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ig_status = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v1.2.25</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v1.2.26</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"📸 Instagram : {ig_status}\n"
@@ -1421,7 +1437,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/test — test complet sur Telegram + Facebook + Instagram\n"
         "/cancel — vide la file d'attente\n\n"
         "🤖 <b>Auto</b> : urgents immédiats, standards 8-10/12-14/18-20h, max 5/jour, validité 4h\n"
-        "🎨 <b>v1.2.25</b> : fix liens /r/ (encodage deal_id) + sitemap + balise GSC",
+        "🎨 <b>v1.2.26</b> : hashtags uniques + pertinents (bonplanfrance, dealdujour, etc.)",
         parse_mode=ParseMode.HTML)
 
 async def stats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1650,7 +1666,7 @@ async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
 # ---------- MAIN ----------
 def main():
     threading.Thread(target=run_health_server, daemon=True).start()
-    print("🤖 FlashDeal v1.2.25 en écoute...", flush=True)
+    print("🤖 FlashDeal v1.2.26 en écoute...", flush=True)
     db_init()
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_ok = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
