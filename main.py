@@ -167,28 +167,19 @@ KNOWN_BRANDS = [
     "magimix", "kitchenaid", "smeg", "electrolux", "aeg",
     "braun", "oral-b", "oralb", "gillette", "babyliss", "remington",
     "calor", "vital", "beko", "candy", "haier", "hisense", "tcl", "huawei",
-    "oppo", "oneplus", "google", "ring", "eufy", "roborock", "alienware", "wellent",
+    "oppo", "oneplus", "google", "ring", "eufy", "roborock", "alienware", "wellent", "mova",
 ]
 
 def get_hashtags(title: str, category: str = "") -> str:
-    """
-    Génère 5 hashtags max, TOUJOURS uniques (aucun doublon).
-    Ordre : #bonplanfrance (toujours) + catégorie + produit + marque + fillers.
-    """
     title_lower = (title or "").lower()
     tags = []
     seen = set()
-
     def add_tag(t: str):
         t_clean = (t or "").strip()
         if t_clean and t_clean not in seen:
             seen.add(t_clean)
             tags.append(t_clean)
-
-    # 1. Hashtag de base (toujours en premier)
     add_tag("#bonplanfrance")
-
-    # 2. Hashtag de catégorie
     cat_tag_map = {
         "Cuisine": "#cuisinefr",
         "Beauté": "#beauteFr",
@@ -200,26 +191,19 @@ def get_hashtags(title: str, category: str = "") -> str:
     }
     if category and category in cat_tag_map:
         add_tag(cat_tag_map[category])
-
-    # 3. Hashtag produit
     for keywords, tag in PRODUCT_HASHTAGS:
         if any(kw in title_lower for kw in keywords):
             add_tag(tag)
             break
-
-    # 4. Hashtag marque
     for brand in KNOWN_BRANDS:
         if brand in title_lower:
             add_tag("#" + re.sub(r"[^a-z0-9]", "", brand))
             break
-
-    # 5. Fillers (compléter jusqu'à 5, sans doublon)
     fillers = ["#dealdujour", "#bonsplans", "#amazonfrance", "#bonnesaffaires"]
     for filler in fillers:
         if len(tags) >= 5:
             break
         add_tag(filler)
-
     return " ".join(tags[:5])
 
 QUOTA_MAX_STANDARD = 5
@@ -289,6 +273,13 @@ def deal_category(deal: dict) -> str:
     for cat, kws in cats:
         if any(kw in text for kw in kws): return cat
     return "Maison"
+
+def extract_brand(title: str) -> str:
+    title_lower = (title or "").lower()
+    for brand in KNOWN_BRANDS:
+        if brand in title_lower:
+            return brand.upper()
+    return ""
 
 # ---------- NEON ----------
 def db_connect():
@@ -506,18 +497,16 @@ def build_keepa_url(asin: str, amazon_url: str = "") -> str:
     keepa_code = mapping.get(domain, "1")
     return f"https://keepa.com/#!product/{keepa_code}-{asin}"
 
-# ---------- IMAGE COMPOSITE (Option 3 élégante) ----------
-def _get_font(size: int):
-    try: return ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", size)
+# ---------- IMAGE COMPOSITE v4 (style marketing) ----------
+def _get_font(size: int, bold: bool = True):
+    try:
+        path = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+        return ImageFont.truetype(path, size)
     except Exception:
-        try: return ImageFont.truetype("DejaVuSans-Bold.ttf", size)
-        except Exception: return ImageFont.load_default()
-
-def _get_font_regular(size: int):
-    try: return ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", size)
-    except Exception:
-        try: return ImageFont.truetype("DejaVuSans.ttf", size)
-        except Exception: return ImageFont.load_default()
+        try:
+            return ImageFont.truetype("DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf", size)
+        except Exception:
+            return ImageFont.load_default()
 
 def _truncate_text(draw, text, font, max_width):
     if draw.textlength(text, font=font) <= max_width: return text
@@ -525,82 +514,193 @@ def _truncate_text(draw, text, font, max_width):
         text = text[:-1]
     return text + "…"
 
-def create_deal_image(amazon_image_url: str, deal: dict, remaining_str: str = "") -> str | None:
-    if not amazon_image_url: return None
+def _draw_pill(draw, text, font, x, y, bg_color, text_color, pad_x=14, pad_y=6, radius=18):
+    tw = draw.textlength(text, font=font)
+    th = font.size
+    w = tw + pad_x * 2
+    h = th + pad_y * 2
+    draw.rounded_rectangle([x, y, x + w, y + h], radius=radius, fill=bg_color)
+    draw.text((x + pad_x, y + pad_y - 2), text, font=font, fill=text_color)
+    return w, h
+
+def _draw_text_outline(draw, xy, text, font, fill, outline_fill, outline_width=4):
+    x, y = xy
+    for dx in range(-outline_width, outline_width + 1):
+        for dy in range(-outline_width, outline_width + 1):
+            if dx == 0 and dy == 0:
+                continue
+            draw.text((x + dx, y + dy), text, font=font, fill=outline_fill)
+    draw.text((x, y), text, font=font, fill=fill)
+
+def create_deal_image(amazon_image_url: str, deal: dict, remaining_str: str = "", is_deal_of_day: bool = False) -> str | None:
+    if not amazon_image_url:
+        return None
     try:
         r = requests.get(amazon_image_url, timeout=10, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
-        if r.status_code != 200: return None
-        img = Image.open(io.BytesIO(r.content)).convert("RGB")
-        img.thumbnail((800, 680), Image.LANCZOS)
+        if r.status_code != 200:
+            return None
+        product = Image.open(io.BytesIO(r.content)).convert("RGBA")
+        product.thumbnail((520, 520), Image.LANCZOS)
 
-        W, H = 800, 1000
-        canvas = Image.new("RGB", (W, H), (255, 255, 255))
+        W, H = 1080, 1350
+        canvas = Image.new("RGB", (W, H), (185, 28, 28))
         draw = ImageDraw.Draw(canvas)
-        for i in range(100):
-            y = H - 100 + i
-            gray = int(255 - (i * 5 / 100))
-            draw.line([(0, y), (W, y)], fill=(gray, gray, gray))
 
-        badge_text = "✓ Vérifié FlashDeal"
-        font_badge = _get_font(18)
-        bw = draw.textlength(badge_text, font=font_badge) + 20
-        draw.rounded_rectangle([24, 20, 24 + bw, 48], radius=6, fill=(29, 29, 31))
-        draw.text((34, 24), badge_text, font=font_badge, fill=(255, 255, 255))
+        # Dégradé rouge diagonal (rouge foncé → rouge vif)
+        for y in range(H):
+            ratio = y / H
+            rr = int(185 + (230 - 185) * ratio)
+            gg = int(28 + (57 - 28) * ratio)
+            bb = int(28 + (70 - 28) * ratio)
+            draw.line([(0, y), (W, y)], fill=(rr, gg, bb))
 
-        if remaining_str:
-            font_cd = _get_font(18)
-            cd_w = draw.textlength(remaining_str, font=font_cd) + 20
-            draw.rounded_rectangle([W - cd_w - 24, 20, W - 24, 48], radius=6, fill=(243, 244, 246))
-            draw.text((W - cd_w - 14, 24), remaining_str, font=font_cd, fill=(107, 114, 128))
+        # Bandes diagonales légères
+        overlay = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        od = ImageDraw.Draw(overlay)
+        for i in range(-H, W + H, 90):
+            od.line([(i, 0), (i + H, H)], fill=(255, 255, 255, 18), width=40)
+        canvas = Image.alpha_composite(canvas.convert("RGBA"), overlay).convert("RGB")
+        draw = ImageDraw.Draw(canvas)
 
-        font_discount = _get_font(60)
-        font_econ_label = _get_font(14)
-        font_price = _get_font(46)
-        font_old = _get_font(20)
-        font_econ_italic = _get_font_regular(20)
+        # Liseré orange en haut et en bas
+        draw.rectangle([0, 0, W, 10], fill=(255, 107, 53))
+        draw.rectangle([0, H - 10, W, H], fill=(255, 107, 53))
 
-        if deal.get("discount"):
-            discount_text = f"-{deal['discount']}%"
-            draw.text((24, 62), "ÉCONOMISEZ", font=font_econ_label, fill=(107, 114, 128))
-            draw.text((24, 78), discount_text, font=font_discount, fill=(29, 29, 31))
+        # Logo FlashDeal en haut à gauche
+        try:
+            lr = requests.get(LOGO_URL, timeout=8, headers={"User-Agent": "Mozilla/5.0"})
+            if lr.status_code == 200:
+                logo = Image.open(io.BytesIO(lr.content)).convert("RGBA")
+                logo.thumbnail((72, 72), Image.LANCZOS)
+                logo_bg = Image.new("RGBA", (86, 86), (255, 255, 255, 0))
+                logo_bg.paste(logo, ((86 - logo.width) // 2, (86 - logo.height) // 2), logo)
+                canvas.paste(logo_bg, (24, 24), logo_bg)
+        except Exception:
+            pass
 
-        if deal.get("price"):
-            price_text = f"{deal['price']} €"
-            draw.text((280, 88), price_text, font=font_price, fill=(29, 29, 31))
-        if deal.get("old_price"):
-            old_text = f"{deal['old_price']} €"
-            old_x = 280
-            old_y = 60
-            draw.text((old_x, old_y), old_text, font=font_old, fill=(156, 163, 175))
-            bbox = draw.textbbox((old_x, old_y), old_text, font=font_old)
-            draw.line([(bbox[0], (bbox[1] + bbox[3]) // 2), (bbox[2], (bbox[1] + bbox[3]) // 2)], fill=(156, 163, 175), width=2)
+        # Badge "Vérifié FlashDeal" à côté du logo
+        f_badge = _get_font(22, bold=True)
+        _draw_pill(draw, "✓ Vérifié FlashDeal", f_badge, 118, 38, (0, 0, 0), (255, 255, 255), pad_x=18, pad_y=8, radius=22)
 
-        if deal.get("old_price") and deal.get("price"):
+        # Badge "Expire à HHhMM" en haut à droite
+        expire_label = "⏰ Expire à --h--"
+        if deal.get("published_at") and isinstance(deal["published_at"], datetime):
+            exp_dt = deal["published_at"] + timedelta(hours=SITE_DEAL_TTL_HOURS)
+            expire_label = f"⏰ Expire à {exp_dt.strftime('%Hh%M')}"
+        f_exp = _get_font(22, bold=True)
+        exp_w = draw.textlength(expire_label, font=f_exp) + 36
+        _draw_pill(draw, expire_label, f_exp, W - exp_w - 24, 38, (251, 191, 36), (17, 17, 17), pad_x=18, pad_y=8, radius=22)
+
+        # Bandeau coloré dynamique
+        emoji_s, label = deal_score(deal)
+        bandeau_text = f"{emoji_s} {label}"
+        bandeau_bg = (251, 191, 36)
+        bandeau_fg = (17, 17, 17)
+        if label == "VENTE FLASH":
+            bandeau_bg = (220, 38, 38); bandeau_fg = (255, 255, 255)
+        elif label == "TOP DEAL":
+            bandeau_bg = (249, 115, 22); bandeau_fg = (255, 255, 255)
+        elif label == "GROSSE PROMO":
+            bandeau_bg = (251, 191, 36); bandeau_fg = (17, 17, 17)
+        elif label == "BON PLAN":
+            bandeau_bg = (59, 130, 246); bandeau_fg = (255, 255, 255)
+        elif label == "PRIX CASSÉ":
+            bandeau_bg = (107, 114, 128); bandeau_fg = (255, 255, 255)
+        if is_deal_of_day:
+            bandeau_text = "🔥 DEAL DU JOUR"
+            bandeau_bg = (251, 191, 36)
+            bandeau_fg = (17, 17, 17)
+        f_bandeau = _get_font(40, bold=True)
+        bw = draw.textlength(bandeau_text, font=f_bandeau) + 60
+        bandeau_y = 120
+        draw.rounded_rectangle([(W - bw) // 2, bandeau_y, (W + bw) // 2, bandeau_y + 66], radius=16, fill=bandeau_bg)
+        draw.text(((W - bw) // 2 + 30, bandeau_y + 12), bandeau_text, font=f_bandeau, fill=bandeau_fg)
+
+        # Cercle blanc central + produit
+        cx, cy = W // 2, 610
+        circle_r = 300
+        draw.ellipse([cx - circle_r, cy - circle_r, cx + circle_r, cy + circle_r], fill=(255, 255, 255))
+        px = cx - product.width // 2
+        py = cy - product.height // 2
+        canvas.paste(product, (px, py), product)
+
+        # Prix promo énorme (jaune + contour noir)
+        price = deal.get("price") or ""
+        old_price = deal.get("old_price") or ""
+        if price:
+            price_text = f"{price} €"
+            f_price = _get_font(104, bold=True)
+            pw = draw.textlength(price_text, font=f_price)
+            px_price = W - pw - 70
+            py_price = cy - 40
+            _draw_text_outline(draw, (px_price, py_price), price_text, f_price, (251, 191, 36), (0, 0, 0), outline_width=6)
+        if old_price:
+            old_text = f"{old_price} €"
+            f_old = _get_font(34, bold=True)
+            ow = draw.textlength(old_text, font=f_old)
+            ox = W - ow - 70
+            oy = (py_price - 44) if price else (cy - 80)
+            draw.text((ox, oy), old_text, font=f_old, fill=(255, 255, 255))
+            bbox = draw.textbbox((ox, oy), old_text, font=f_old)
+            draw.line([(bbox[0], (bbox[1] + bbox[3]) // 2), (bbox[2], (bbox[1] + bbox[3]) // 2)], fill=(255, 255, 255), width=4)
+
+        # Badge -XX% jaune à droite
+        discount = deal.get("discount")
+        if discount:
+            disc_text = f"-{discount}%"
+            f_disc = _get_font(64, bold=True)
+            dw = draw.textlength(disc_text, font=f_disc) + 44
+            dx = W - dw - 90
+            dy = py_price + 130
+            draw.rounded_rectangle([dx, dy, dx + dw, dy + 96], radius=48, fill=(251, 191, 36))
+            draw.text((dx + 22, dy + 10), disc_text, font=f_disc, fill=(17, 17, 17))
+
+        # Badge économie vert
+        if old_price and price:
             try:
-                o = float(deal["old_price"].replace(",", "."))
-                n = float(deal["price"].replace(",", "."))
-                econ = o - n
+                econ = float(old_price.replace(",", ".")) - float(price.replace(",", "."))
                 if econ > 0:
-                    econ_text = f"Économisez {econ:.2f} €".replace(".", ",")
-                    draw.text((280, 148), econ_text, font=font_econ_italic, fill=(107, 114, 128))
-            except ValueError: pass
+                    econ_text = f"💸 Économisez {econ:.2f} €".replace(".", ",")
+                    f_econ = _get_font(24, bold=True)
+                    ew = draw.textlength(econ_text, font=f_econ) + 28
+                    ex = W - ew - 90
+                    ey = py_price + 250
+                    draw.rounded_rectangle([ex, ey, ex + ew, ey + 46], radius=23, fill=(22, 163, 74))
+                    draw.text((ex + 14, ey + 8), econ_text, font=f_econ, fill=(255, 255, 255))
+            except ValueError:
+                pass
 
-        x = (W - img.width) // 2
-        y = 190 + (680 - img.height) // 2
-        canvas.paste(img, (x, y))
+        # Badges catégorie + marque en bas
+        category = deal_category(deal)
+        brand = extract_brand(deal.get("title", ""))
+        f_small = _get_font(24, bold=True)
+        badges = [f"🏠 {category}"]
+        if brand:
+            badges.append(f"✨ {brand}")
+        total_w = sum(draw.textlength(b, font=f_small) + 40 for b in badges) + 20 * (len(badges) - 1)
+        bx = (W - total_w) // 2
+        by = 1010
+        for b in badges:
+            bw2 = draw.textlength(b, font=f_small) + 40
+            draw.rounded_rectangle([bx, by, bx + bw2, by + 52], radius=26, fill=(255, 255, 255))
+            draw.text((bx + 20, by + 12), b, font=f_small, fill=(17, 17, 17))
+            bx += bw2 + 20
 
+        # Titre blanc en bas
         title_text = deal.get("title", "Deal Amazon")
-        font_title = _get_font_regular(26)
-        title_short = _truncate_text(draw, title_text, font_title, W - 40)
-        tw = draw.textlength(title_short, font=font_title)
-        draw.text(((W - tw) // 2, H - 60), title_short, font=font_title, fill=(29, 29, 31))
+        f_title = _get_font(32, bold=True)
+        title_short = _truncate_text(draw, title_text, f_title, W - 120)
+        tw = draw.textlength(title_short, font=f_title)
+        draw.text(((W - tw) // 2, 1110), title_short, font=f_title, fill=(255, 255, 255))
 
+        # Sauvegarde PNG base64
         buf = io.BytesIO()
         canvas.save(buf, format="PNG", optimize=True)
         b64 = base64.b64encode(buf.getvalue()).decode("ascii")
         return f"data:image/png;base64,{b64}"
     except Exception as e:
-        print(f"⚠️ create_deal_image : {e}", flush=True); return None
+        print(f"⚠️ create_deal_image : {e}", flush=True)
+        return None
 
 # ---------- CAPTIONS & RÉSEAUX ----------
 def build_social_caption(deal: dict, platform: str = "instagram") -> str:
@@ -1420,7 +1520,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ig_status = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v1.2.26</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v1.2.27</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"📸 Instagram : {ig_status}\n"
@@ -1437,7 +1537,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/test — test complet sur Telegram + Facebook + Instagram\n"
         "/cancel — vide la file d'attente\n\n"
         "🤖 <b>Auto</b> : urgents immédiats, standards 8-10/12-14/18-20h, max 5/jour, validité 4h\n"
-        "🎨 <b>v1.2.26</b> : hashtags uniques + pertinents (bonplanfrance, dealdujour, etc.)",
+        "🎨 <b>v1.2.27</b> : nouveau visuel marketing v4 (fond rouge, prix jaune géant, logo, badges)",
         parse_mode=ParseMode.HTML)
 
 async def stats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1473,12 +1573,20 @@ async def scan_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def test_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != OWNER_ID: return
-    fake = {"id": f"test-{datetime.now().timestamp()}", "title": "Robot cuiseur Moulinex — Test Complet", "old_price": "199,99", "price": "89,99", "discount": 55, "affiliate_url": f"https://www.amazon.fr/dp/B000TEST00?tag={AFFILIATE_TAG}", "amazon_url": "https://www.amazon.fr/dp/B000TEST00", "asin": "B000TEST00", "source_link": "#"}
+    fake = {"id": f"test-{datetime.now().timestamp()}", "title": "Robot cuiseur Moulinex — Test Complet", "old_price": "199,99", "price": "89,99", "discount": 55, "affiliate_url": f"https://www.amazon.fr/dp/B000TEST00?tag={AFFILIATE_TAG}", "amazon_url": "https://www.amazon.fr/dp/B000TEST00", "asin": "B000TEST00", "source_link": "#", "published_at": paris_now().replace(tzinfo=None)}
     test_image = "https://images.unsplash.com/photo-1505740420928-5e560c06d30e?w=800"
     await update.message.reply_text("🧪 Test complet lancé (Telegram + FB + Insta)...")
     tg_ok = False
     try:
-        await context.bot.send_photo(chat_id=CHANNEL_ID, photo=test_image, caption=build_caption(fake), parse_mode=ParseMode.HTML, reply_markup=build_keyboard(fake)); tg_ok = True
+        composite = create_deal_image(test_image, fake, is_deal_of_day=True)
+        final_img = composite or test_image
+        if final_img and final_img.startswith("data:image"):
+            b64 = final_img.split(",", 1)[1]
+            pb = io.BytesIO(base64.b64decode(b64)); pb.name = "test.png"
+            await context.bot.send_photo(chat_id=CHANNEL_ID, photo=pb, caption=build_caption(fake), parse_mode=ParseMode.HTML, reply_markup=build_keyboard(fake))
+        else:
+            await context.bot.send_photo(chat_id=CHANNEL_ID, photo=test_image, caption=build_caption(fake), parse_mode=ParseMode.HTML, reply_markup=build_keyboard(fake))
+        tg_ok = True
     except Exception as e: print(f"⚠️ Test TG : {e}", flush=True)
     fb_ok = publish_to_facebook(fake, test_image) if (FB_PAGE_ID and FB_PAGE_TOKEN) else False
     ig_ok = publish_to_instagram(fake, test_image) if (IG_USER_ID and IG_ACCESS_TOKEN) else False
@@ -1508,7 +1616,8 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     deal = pending["deal"]; is_urg = pending["is_urgent"]
     if action == "pub":
         image = deal.get("image_url") or get_amazon_og_image(deal["amazon_url"], asin=deal.get("asin", ""))
-        composite = create_deal_image(image, deal) if image else None
+        deal["published_at"] = paris_now().replace(tzinfo=None)
+        composite = create_deal_image(image, deal, is_deal_of_day=is_urg) if image else None
         final_image = composite or image
         caption = build_caption(deal)
         try:
@@ -1666,7 +1775,7 @@ async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
 # ---------- MAIN ----------
 def main():
     threading.Thread(target=run_health_server, daemon=True).start()
-    print("🤖 FlashDeal v1.2.26 en écoute...", flush=True)
+    print("🤖 FlashDeal v1.2.27 en écoute...", flush=True)
     db_init()
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_ok = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
