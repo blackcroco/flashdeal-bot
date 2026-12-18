@@ -216,6 +216,7 @@ SLOT_NOON    = (12, 14)
 SLOT_EVENING = (18, 20)
 REMINDER_HOUR = 16
 SITE_MAX_AGE_DAYS = 7
+SITE_DEAL_TTL_HOURS = 24  # Durée d'affichage + minuteur sur le mini-site
 
 PENDING: dict[str, dict] = {}
 
@@ -408,7 +409,7 @@ def db_get_published(limit: int = 100) -> list[dict]:
     if not conn: return []
     try:
         with conn.cursor() as cur:
-            cutoff = paris_now().replace(tzinfo=None) - timedelta(days=SITE_MAX_AGE_DAYS)
+            cutoff = paris_now().replace(tzinfo=None) - timedelta(hours=SITE_DEAL_TTL_HOURS)
             cur.execute("SELECT deal_id, title, price, old_price, discount, affiliate_url, amazon_url, asin, image_url, published_at FROM published_deals WHERE published_at > %s ORDER BY published_at DESC LIMIT %s", (cutoff, limit))
             rows = cur.fetchall()
             return [{"deal_id": r[0], "title": r[1], "price": r[2], "old_price": r[3], "discount": r[4], "affiliate_url": r[5], "amazon_url": r[6], "asin": r[7], "image_url": r[8], "published_at": r[9]} for r in rows]
@@ -509,18 +510,6 @@ def _truncate_text(draw, text, font, max_width):
     return text + "…"
 
 def create_deal_image(amazon_image_url: str, deal: dict, remaining_str: str = "") -> str | None:
-    """
-    Option 3 élégante :
-    - Fond blanc → gris très léger en bas
-    - Badge "✓ Vérifié FlashDeal" (fond noir, texte blanc, en haut à gauche)
-    - Compte à rebours discret (gris, en haut à droite)
-    - -55% en gros chiffre gris foncé à gauche
-    - ÉCONOMISEZ en tout petit au-dessus
-    - Ancien prix barré gris + prix promo très gros noir
-    - Économisez XX € en italique gris
-    - Image Amazon au centre (zone 800x680)
-    - Titre en bas
-    """
     if not amazon_image_url: return None
     try:
         r = requests.get(amazon_image_url, timeout=10, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
@@ -531,28 +520,23 @@ def create_deal_image(amazon_image_url: str, deal: dict, remaining_str: str = ""
         W, H = 800, 1000
         canvas = Image.new("RGB", (W, H), (255, 255, 255))
         draw = ImageDraw.Draw(canvas)
-        # Dégradé doux du blanc vers gris très léger en bas (100px)
         for i in range(100):
             y = H - 100 + i
             gray = int(255 - (i * 5 / 100))
             draw.line([(0, y), (W, y)], fill=(gray, gray, gray))
 
-        # ---------- BANDEAU HAUT (190px) : header élégant ----------
-        # Badge "✓ Vérifié FlashDeal" (fond noir, texte blanc)
         badge_text = "✓ Vérifié FlashDeal"
         font_badge = _get_font(18)
         bw = draw.textlength(badge_text, font=font_badge) + 20
         draw.rounded_rectangle([24, 20, 24 + bw, 48], radius=6, fill=(29, 29, 31))
         draw.text((34, 24), badge_text, font=font_badge, fill=(255, 255, 255))
 
-        # Compte à rebours discret (gris) en haut à droite
         if remaining_str:
             font_cd = _get_font(18)
             cd_w = draw.textlength(remaining_str, font=font_cd) + 20
             draw.rounded_rectangle([W - cd_w - 24, 20, W - 24, 48], radius=6, fill=(243, 244, 246))
             draw.text((W - cd_w - 14, 24), remaining_str, font=font_cd, fill=(107, 114, 128))
 
-        # Gros -55% à gauche
         font_discount = _get_font(60)
         font_econ_label = _get_font(14)
         font_price = _get_font(46)
@@ -561,14 +545,10 @@ def create_deal_image(amazon_image_url: str, deal: dict, remaining_str: str = ""
 
         if deal.get("discount"):
             discount_text = f"-{deal['discount']}%"
-            # Label "ÉCONOMISEZ" au-dessus
             draw.text((24, 62), "ÉCONOMISEZ", font=font_econ_label, fill=(107, 114, 128))
-            # Gros chiffre
             draw.text((24, 78), discount_text, font=font_discount, fill=(29, 29, 31))
 
-        # Prix promo + ancien prix à droite du -55%
         if deal.get("price"):
-            # Prix promo en très gros noir
             price_text = f"{deal['price']} €"
             draw.text((280, 88), price_text, font=font_price, fill=(29, 29, 31))
         if deal.get("old_price"):
@@ -579,7 +559,6 @@ def create_deal_image(amazon_image_url: str, deal: dict, remaining_str: str = ""
             bbox = draw.textbbox((old_x, old_y), old_text, font=font_old)
             draw.line([(bbox[0], (bbox[1] + bbox[3]) // 2), (bbox[2], (bbox[1] + bbox[3]) // 2)], fill=(156, 163, 175), width=2)
 
-        # Économie en italique gris
         if deal.get("old_price") and deal.get("price"):
             try:
                 o = float(deal["old_price"].replace(",", "."))
@@ -590,12 +569,10 @@ def create_deal_image(amazon_image_url: str, deal: dict, remaining_str: str = ""
                     draw.text((280, 148), econ_text, font=font_econ_italic, fill=(107, 114, 128))
             except ValueError: pass
 
-        # ---------- IMAGE AMAZON ----------
         x = (W - img.width) // 2
         y = 190 + (680 - img.height) // 2
         canvas.paste(img, (x, y))
 
-        # ---------- BANDEAU BAS (titre) ----------
         title_text = deal.get("title", "Deal Amazon")
         font_title = _get_font_regular(26)
         title_short = _truncate_text(draw, title_text, font_title, W - 40)
@@ -785,7 +762,7 @@ class HealthHandler(BaseHTTPRequestHandler):
                 expires_at = ""
                 if published_dt:
                     try:
-                        exp_dt = published_dt + timedelta(hours=VALIDITY_HOURS)
+                        exp_dt = published_dt + timedelta(hours=SITE_DEAL_TTL_HOURS)
                         expires_at = exp_dt.isoformat()
                     except Exception:
                         expires_at = ""
@@ -1383,7 +1360,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ig_status = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v1.2.18</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v1.2.19</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"📸 Instagram : {ig_status}\n"
@@ -1400,7 +1377,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/test — test complet sur Telegram + Facebook + Instagram\n"
         "/cancel — vide la file d'attente\n\n"
         "🤖 <b>Auto</b> : urgents immédiats, standards 8-10/12-14/18-20h, max 5/jour, validité 4h\n"
-        "🎨 <b>v1.2.18</b> : image élégante + header maquette + rejoignez-nous",
+        "🎨 <b>v1.2.19</b> : site TTL 24h (minuteur + filtre) + header maquette + rejoignez-nous",
         parse_mode=ParseMode.HTML)
 
 async def stats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1629,7 +1606,7 @@ async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
 # ---------- MAIN ----------
 def main():
     threading.Thread(target=run_health_server, daemon=True).start()
-    print("🤖 FlashDeal v1.2.18 en écoute...", flush=True)
+    print("🤖 FlashDeal v1.2.19 en écoute...", flush=True)
     db_init()
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_ok = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
