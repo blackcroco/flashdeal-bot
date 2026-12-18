@@ -216,7 +216,7 @@ SLOT_NOON    = (12, 14)
 SLOT_EVENING = (18, 20)
 REMINDER_HOUR = 16
 SITE_MAX_AGE_DAYS = 7
-SITE_DEAL_TTL_HOURS = 24  # Durée d'affichage + minuteur sur le mini-site
+SITE_DEAL_TTL_HOURS = 24
 
 PENDING: dict[str, dict] = {}
 
@@ -824,6 +824,7 @@ class HealthHandler(BaseHTTPRequestHandler):
 <meta property="og:url" content="{SITE_URL}">
 <meta property="og:type" content="website">
 <link rel="icon" href="{LOGO_URL}">
+<meta name="google-site-verification" content="sPk23--wXuZkga2M-fwihUTFhuTdld6n52zuwI0QanY" />
 <style>
     * {{ box-sizing: border-box; margin: 0; padding: 0; }}
     html {{ scroll-behavior: smooth; }}
@@ -1363,7 +1364,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ig_status = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v1.2.22</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v1.2.23</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"📸 Instagram : {ig_status}\n"
@@ -1380,7 +1381,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/test — test complet sur Telegram + Facebook + Instagram\n"
         "/cancel — vide la file d'attente\n\n"
         "🤖 <b>Auto</b> : urgents immédiats, standards 8-10/12-14/18-20h, max 5/jour, validité 4h\n"
-        "🎨 <b>v1.2.22</b> : fix /stats + ajout lxml + TTL 24h site",
+        "🎨 <b>v1.2.23</b> : balise Google Search Console + fix /stats + lxml",
         parse_mode=ParseMode.HTML)
 
 async def stats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1609,7 +1610,7 @@ async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
 # ---------- MAIN ----------
 def main():
     threading.Thread(target=run_health_server, daemon=True).start()
-    print("🤖 FlashDeal v1.2.22 en écoute...", flush=True)
+    print("🤖 FlashDeal v1.2.23 en écoute...", flush=True)
     db_init()
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_ok = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
