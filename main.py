@@ -11,7 +11,7 @@ import time
 from datetime import datetime, timedelta, date
 from zoneinfo import ZoneInfo
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 import feedparser
 import requests
@@ -690,7 +690,7 @@ class HealthHandler(BaseHTTPRequestHandler):
             self.wfile.write(robots.encode("utf-8"))
             return
 
-        # ---------- SITEMAP.XML (version corrigée : uniquement la page principale) ----------
+        # ---------- SITEMAP.XML ----------
         if self.path == "/sitemap.xml":
             now_iso = paris_now().strftime("%Y-%m-%dT%H:%M:%S+01:00")
             urls = [
@@ -709,11 +709,12 @@ class HealthHandler(BaseHTTPRequestHandler):
             self.wfile.write(sitemap.encode("utf-8"))
             return
 
-        # ---------- CLICK TRACKING ----------
+        # ---------- CLICK TRACKING (deal_id encodé) ----------
         if self.path.startswith("/r/"):
             parts = self.path.strip("/").split("/")
             if len(parts) >= 3:
-                _, deal_id, button_type = parts[0], parts[1], parts[2]
+                _, raw_id, button_type = parts[0], parts[1], parts[2]
+                deal_id = unquote(raw_id)
                 target = db_get_url_for_click(deal_id, button_type)
                 if target:
                     db_record_click(deal_id, button_type)
@@ -757,7 +758,8 @@ class HealthHandler(BaseHTTPRequestHandler):
             bd_price = bd.get("price") or ""
             bd_old = bd.get("old_price") or ""
             bd_disc = bd.get("discount") or 0
-            bd_url = f"/r/{bd['deal_id']}/voir"
+            bd_enc = quote(bd['deal_id'], safe='') if bd.get('deal_id') else ""
+            bd_url = f"/r/{bd_enc}/voir" if bd_enc else "#"
             bd_thumb = f'<img src="{bd_img}" alt="deal du jour" class="bd-img">' if bd_img else ''
             bd_old_html = f'<span class="bd-old">{bd_old} €</span>' if bd_old else ''
             bd_disc_html = f'<span class="bd-disc">-{bd_disc}%</span>' if bd_disc else ''
@@ -787,10 +789,11 @@ class HealthHandler(BaseHTTPRequestHandler):
                 old_price = d.get("old_price") or ""
                 discount = d.get("discount")
                 deal_id = d.get("deal_id", "")
-                url = f"/r/{deal_id}/voir" if deal_id else d.get("affiliate_url", "#")
-                cart_direct = f"/r/{deal_id}/achat" if deal_id else ""
-                cart_add = f"/r/{deal_id}/panier" if deal_id else ""
-                keepa_url = f"/r/{deal_id}/historique" if deal_id else ""
+                enc_id = quote(deal_id, safe='') if deal_id else ""
+                url = f"/r/{enc_id}/voir" if enc_id else d.get("affiliate_url", "#")
+                cart_direct = f"/r/{enc_id}/achat" if enc_id else ""
+                cart_add = f"/r/{enc_id}/panier" if enc_id else ""
+                keepa_url = f"/r/{enc_id}/historique" if enc_id else ""
                 age_str = humanize_age(d.get("published_at"))
                 cat = deal_category(d)
                 emoji, label = deal_score(d)
@@ -1401,7 +1404,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ig_status = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v1.2.24</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v1.2.25</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"📸 Instagram : {ig_status}\n"
@@ -1418,7 +1421,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/test — test complet sur Telegram + Facebook + Instagram\n"
         "/cancel — vide la file d'attente\n\n"
         "🤖 <b>Auto</b> : urgents immédiats, standards 8-10/12-14/18-20h, max 5/jour, validité 4h\n"
-        "🎨 <b>v1.2.24</b> : sitemap.xml + robots.txt + balise Google Search Console",
+        "🎨 <b>v1.2.25</b> : fix liens /r/ (encodage deal_id) + sitemap + balise GSC",
         parse_mode=ParseMode.HTML)
 
 async def stats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1647,7 +1650,7 @@ async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
 # ---------- MAIN ----------
 def main():
     threading.Thread(target=run_health_server, daemon=True).start()
-    print("🤖 FlashDeal v1.2.24 en écoute...", flush=True)
+    print("🤖 FlashDeal v1.2.25 en écoute...", flush=True)
     db_init()
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_ok = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
