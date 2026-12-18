@@ -61,6 +61,8 @@ INSTAGRAM_URL = "https://www.instagram.com/flashdeal.officiel"
 LOGO_URL   = "https://raw.githubusercontent.com/blackcroco/flashdeal-bot/main/IMG_20261214_113559_632.jpg"
 BANNER_URL = "https://raw.githubusercontent.com/blackcroco/flashdeal-bot/main/Banner.jpg"
 
+DEAL_IMAGES_DIR = "/tmp/deal_images"
+
 RSS_URLS = [
     os.getenv("RSS_URL", "https://www.dealabs.com/rss/nouveaux"),
     "https://www.dealabs.com/rss/tendance",
@@ -167,7 +169,7 @@ KNOWN_BRANDS = [
     "magimix", "kitchenaid", "smeg", "electrolux", "aeg",
     "braun", "oral-b", "oralb", "gillette", "babyliss", "remington",
     "calor", "vital", "beko", "candy", "haier", "hisense", "tcl", "huawei",
-    "oppo", "oneplus", "google", "ring", "eufy", "roborock", "alienware", "wellent", "mova",
+    "oppo", "oneplus", "google", "ring", "eufy", "roborock", "alienware", "wellent", "mova", "ninja",
 ]
 
 def get_hashtags(title: str, category: str = "") -> str:
@@ -280,6 +282,30 @@ def extract_brand(title: str) -> str:
         if brand in title_lower:
             return brand.upper()
     return ""
+
+def _safe_deal_filename(deal_id: str) -> str:
+    """Crée un nom de fichier sûr à partir du deal_id (hash + alphanumériques)."""
+    h = base64.urlsafe_b64encode(deal_id.encode("utf-8")).decode("ascii").rstrip("=")
+    return h[:64].replace("/", "_").replace("+", "-")
+
+def _cleanup_old_images():
+    """Supprime les images de plus de 24h."""
+    try:
+        if not os.path.isdir(DEAL_IMAGES_DIR):
+            return
+        cutoff = time.time() - SITE_DEAL_TTL_HOURS * 3600
+        for fname in os.listdir(DEAL_IMAGES_DIR):
+            fpath = os.path.join(DEAL_IMAGES_DIR, fname)
+            try:
+                if os.path.isfile(fpath) and os.path.getmtime(fpath) < cutoff:
+                    os.remove(fpath)
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+def deal_image_public_url(deal_id: str) -> str:
+    return f"https://flashdeal-bot.onrender.com/img/{_safe_deal_filename(deal_id)}.png"
 
 # ---------- NEON ----------
 def db_connect():
@@ -497,7 +523,7 @@ def build_keepa_url(asin: str, amazon_url: str = "") -> str:
     keepa_code = mapping.get(domain, "1")
     return f"https://keepa.com/#!product/{keepa_code}-{asin}"
 
-# ---------- IMAGE COMPOSITE v4 (style marketing) ----------
+# ---------- IMAGE COMPOSITE v4.1 (style marketing) ----------
 def _get_font(size: int, bold: bool = True):
     try:
         path = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
@@ -532,7 +558,8 @@ def _draw_text_outline(draw, xy, text, font, fill, outline_fill, outline_width=4
             draw.text((x + dx, y + dy), text, font=font, fill=outline_fill)
     draw.text((x, y), text, font=font, fill=fill)
 
-def create_deal_image(amazon_image_url: str, deal: dict, remaining_str: str = "", is_deal_of_day: bool = False) -> str | None:
+def create_deal_image(amazon_image_url: str, deal: dict, remaining_str: str = "", is_deal_of_day: bool = False) -> bytes | None:
+    """Génère l'image composite v4.1 et retourne les bytes PNG (pas base64)."""
     if not amazon_image_url:
         return None
     try:
@@ -540,13 +567,13 @@ def create_deal_image(amazon_image_url: str, deal: dict, remaining_str: str = ""
         if r.status_code != 200:
             return None
         product = Image.open(io.BytesIO(r.content)).convert("RGBA")
-        product.thumbnail((520, 520), Image.LANCZOS)
+        product.thumbnail((600, 600), Image.LANCZOS)
 
         W, H = 1080, 1350
         canvas = Image.new("RGB", (W, H), (185, 28, 28))
         draw = ImageDraw.Draw(canvas)
 
-        # Dégradé rouge diagonal (rouge foncé → rouge vif)
+        # Dégradé rouge diagonal
         for y in range(H):
             ratio = y / H
             rr = int(185 + (230 - 185) * ratio)
@@ -562,11 +589,11 @@ def create_deal_image(amazon_image_url: str, deal: dict, remaining_str: str = ""
         canvas = Image.alpha_composite(canvas.convert("RGBA"), overlay).convert("RGB")
         draw = ImageDraw.Draw(canvas)
 
-        # Liseré orange en haut et en bas
+        # Liseré orange
         draw.rectangle([0, 0, W, 10], fill=(255, 107, 53))
         draw.rectangle([0, H - 10, W, H], fill=(255, 107, 53))
 
-        # Logo FlashDeal en haut à gauche
+        # Logo FlashDeal
         try:
             lr = requests.get(LOGO_URL, timeout=8, headers={"User-Agent": "Mozilla/5.0"})
             if lr.status_code == 200:
@@ -578,11 +605,11 @@ def create_deal_image(amazon_image_url: str, deal: dict, remaining_str: str = ""
         except Exception:
             pass
 
-        # Badge "Vérifié FlashDeal" à côté du logo
+        # Badge "Vérifié FlashDeal"
         f_badge = _get_font(22, bold=True)
         _draw_pill(draw, "✓ Vérifié FlashDeal", f_badge, 118, 38, (0, 0, 0), (255, 255, 255), pad_x=18, pad_y=8, radius=22)
 
-        # Badge "Expire à HHhMM" en haut à droite
+        # Badge "Expire à HHhMM"
         expire_label = "⏰ Expire à --h--"
         if deal.get("published_at") and isinstance(deal["published_at"], datetime):
             exp_dt = deal["published_at"] + timedelta(hours=SITE_DEAL_TTL_HOURS)
@@ -591,7 +618,7 @@ def create_deal_image(amazon_image_url: str, deal: dict, remaining_str: str = ""
         exp_w = draw.textlength(expire_label, font=f_exp) + 36
         _draw_pill(draw, expire_label, f_exp, W - exp_w - 24, 38, (251, 191, 36), (17, 17, 17), pad_x=18, pad_y=8, radius=22)
 
-        # Bandeau coloré dynamique
+        # Bandeau dynamique
         emoji_s, label = deal_score(deal)
         bandeau_text = f"{emoji_s} {label}"
         bandeau_bg = (251, 191, 36)
@@ -616,42 +643,42 @@ def create_deal_image(amazon_image_url: str, deal: dict, remaining_str: str = ""
         draw.rounded_rectangle([(W - bw) // 2, bandeau_y, (W + bw) // 2, bandeau_y + 66], radius=16, fill=bandeau_bg)
         draw.text(((W - bw) // 2 + 30, bandeau_y + 12), bandeau_text, font=f_bandeau, fill=bandeau_fg)
 
-        # Cercle blanc central + produit
-        cx, cy = W // 2, 610
-        circle_r = 300
+        # Cercle blanc + produit plus gros (v4.1)
+        cx, cy = 380, 640
+        circle_r = 340
         draw.ellipse([cx - circle_r, cy - circle_r, cx + circle_r, cy + circle_r], fill=(255, 255, 255))
         px = cx - product.width // 2
         py = cy - product.height // 2
         canvas.paste(product, (px, py), product)
 
-        # Prix promo énorme (jaune + contour noir)
+        # Prix promo décalé à droite (v4.1)
         price = deal.get("price") or ""
         old_price = deal.get("old_price") or ""
+        py_price = cy + 60
         if price:
             price_text = f"{price} €"
-            f_price = _get_font(104, bold=True)
+            f_price = _get_font(88, bold=True)
             pw = draw.textlength(price_text, font=f_price)
-            px_price = W - pw - 70
-            py_price = cy - 40
+            px_price = W - pw - 40
             _draw_text_outline(draw, (px_price, py_price), price_text, f_price, (251, 191, 36), (0, 0, 0), outline_width=6)
         if old_price:
             old_text = f"{old_price} €"
-            f_old = _get_font(34, bold=True)
+            f_old = _get_font(30, bold=True)
             ow = draw.textlength(old_text, font=f_old)
-            ox = W - ow - 70
-            oy = (py_price - 44) if price else (cy - 80)
+            ox = W - ow - 40
+            oy = py_price - 40
             draw.text((ox, oy), old_text, font=f_old, fill=(255, 255, 255))
             bbox = draw.textbbox((ox, oy), old_text, font=f_old)
             draw.line([(bbox[0], (bbox[1] + bbox[3]) // 2), (bbox[2], (bbox[1] + bbox[3]) // 2)], fill=(255, 255, 255), width=4)
 
-        # Badge -XX% jaune à droite
+        # Badge -XX% jaune
         discount = deal.get("discount")
         if discount:
             disc_text = f"-{discount}%"
             f_disc = _get_font(64, bold=True)
             dw = draw.textlength(disc_text, font=f_disc) + 44
-            dx = W - dw - 90
-            dy = py_price + 130
+            dx = W - dw - 40
+            dy = py_price + 120
             draw.rounded_rectangle([dx, dy, dx + dw, dy + 96], radius=48, fill=(251, 191, 36))
             draw.text((dx + 22, dy + 10), disc_text, font=f_disc, fill=(17, 17, 17))
 
@@ -661,16 +688,16 @@ def create_deal_image(amazon_image_url: str, deal: dict, remaining_str: str = ""
                 econ = float(old_price.replace(",", ".")) - float(price.replace(",", "."))
                 if econ > 0:
                     econ_text = f"💸 Économisez {econ:.2f} €".replace(".", ",")
-                    f_econ = _get_font(24, bold=True)
+                    f_econ = _get_font(22, bold=True)
                     ew = draw.textlength(econ_text, font=f_econ) + 28
-                    ex = W - ew - 90
-                    ey = py_price + 250
+                    ex = W - ew - 40
+                    ey = py_price + 240
                     draw.rounded_rectangle([ex, ey, ex + ew, ey + 46], radius=23, fill=(22, 163, 74))
                     draw.text((ex + 14, ey + 8), econ_text, font=f_econ, fill=(255, 255, 255))
             except ValueError:
                 pass
 
-        # Badges catégorie + marque en bas
+        # Badges catégorie + marque
         category = deal_category(deal)
         brand = extract_brand(deal.get("title", ""))
         f_small = _get_font(24, bold=True)
@@ -679,27 +706,39 @@ def create_deal_image(amazon_image_url: str, deal: dict, remaining_str: str = ""
             badges.append(f"✨ {brand}")
         total_w = sum(draw.textlength(b, font=f_small) + 40 for b in badges) + 20 * (len(badges) - 1)
         bx = (W - total_w) // 2
-        by = 1010
+        by = 1050
         for b in badges:
             bw2 = draw.textlength(b, font=f_small) + 40
             draw.rounded_rectangle([bx, by, bx + bw2, by + 52], radius=26, fill=(255, 255, 255))
             draw.text((bx + 20, by + 12), b, font=f_small, fill=(17, 17, 17))
             bx += bw2 + 20
 
-        # Titre blanc en bas
+        # Titre blanc
         title_text = deal.get("title", "Deal Amazon")
         f_title = _get_font(32, bold=True)
         title_short = _truncate_text(draw, title_text, f_title, W - 120)
         tw = draw.textlength(title_short, font=f_title)
-        draw.text(((W - tw) // 2, 1110), title_short, font=f_title, fill=(255, 255, 255))
+        draw.text(((W - tw) // 2, 1140), title_short, font=f_title, fill=(255, 255, 255))
 
-        # Sauvegarde PNG base64
         buf = io.BytesIO()
         canvas.save(buf, format="PNG", optimize=True)
-        b64 = base64.b64encode(buf.getvalue()).decode("ascii")
-        return f"data:image/png;base64,{b64}"
+        return buf.getvalue()
     except Exception as e:
         print(f"⚠️ create_deal_image : {e}", flush=True)
+        return None
+
+def save_deal_image_to_disk(deal_id: str, img_bytes: bytes) -> str | None:
+    """Sauvegarde l'image sur disque et retourne l'URL publique."""
+    try:
+        os.makedirs(DEAL_IMAGES_DIR, exist_ok=True)
+        fname = _safe_deal_filename(deal_id) + ".png"
+        fpath = os.path.join(DEAL_IMAGES_DIR, fname)
+        with open(fpath, "wb") as f:
+            f.write(img_bytes)
+        _cleanup_old_images()
+        return deal_image_public_url(deal_id)
+    except Exception as e:
+        print(f"⚠️ save_deal_image_to_disk : {e}", flush=True)
         return None
 
 # ---------- CAPTIONS & RÉSEAUX ----------
@@ -792,6 +831,27 @@ class HealthHandler(BaseHTTPRequestHandler):
             self.wfile.write(b"FlashDeal bot is alive")
             return
 
+        # ---------- IMAGE DEAL (public pour Instagram/Facebook) ----------
+        if self.path.startswith("/img/"):
+            fname = self.path[len("/img/"):].split("?")[0]
+            if "/" in fname or ".." in fname:
+                self.send_response(404); self.end_headers(); return
+            fpath = os.path.join(DEAL_IMAGES_DIR, fname)
+            if os.path.isfile(fpath):
+                try:
+                    with open(fpath, "rb") as f:
+                        data = f.read()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "image/png")
+                    self.send_header("Cache-Control", "public, max-age=3600")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
+                except Exception:
+                    pass
+            self.send_response(404); self.end_headers(); return
+
         # ---------- ROBOTS.TXT ----------
         if self.path == "/robots.txt":
             robots = (
@@ -825,7 +885,7 @@ class HealthHandler(BaseHTTPRequestHandler):
             self.wfile.write(sitemap.encode("utf-8"))
             return
 
-        # ---------- CLICK TRACKING (deal_id encodé) ----------
+        # ---------- CLICK TRACKING ----------
         if self.path.startswith("/r/"):
             parts = self.path.strip("/").split("/")
             if len(parts) >= 3:
@@ -1520,7 +1580,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ig_status = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v1.2.27</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v1.2.28</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"📸 Instagram : {ig_status}\n"
@@ -1537,7 +1597,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/test — test complet sur Telegram + Facebook + Instagram\n"
         "/cancel — vide la file d'attente\n\n"
         "🤖 <b>Auto</b> : urgents immédiats, standards 8-10/12-14/18-20h, max 5/jour, validité 4h\n"
-        "🎨 <b>v1.2.27</b> : nouveau visuel marketing v4 (fond rouge, prix jaune géant, logo, badges)",
+        "🎨 <b>v1.2.28</b> : visuel v4.1 + stockage image /tmp + endpoint /img + Instagram composite (ratio 4:5 garanti)",
         parse_mode=ParseMode.HTML)
 
 async def stats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1579,17 +1639,19 @@ async def test_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     tg_ok = False
     try:
         composite = create_deal_image(test_image, fake, is_deal_of_day=True)
-        final_img = composite or test_image
-        if final_img and final_img.startswith("data:image"):
-            b64 = final_img.split(",", 1)[1]
-            pb = io.BytesIO(base64.b64decode(b64)); pb.name = "test.png"
+        final_img = composite
+        if final_img:
+            pb = io.BytesIO(final_img); pb.name = "test.png"
             await context.bot.send_photo(chat_id=CHANNEL_ID, photo=pb, caption=build_caption(fake), parse_mode=ParseMode.HTML, reply_markup=build_keyboard(fake))
         else:
             await context.bot.send_photo(chat_id=CHANNEL_ID, photo=test_image, caption=build_caption(fake), parse_mode=ParseMode.HTML, reply_markup=build_keyboard(fake))
         tg_ok = True
     except Exception as e: print(f"⚠️ Test TG : {e}", flush=True)
-    fb_ok = publish_to_facebook(fake, test_image) if (FB_PAGE_ID and FB_PAGE_TOKEN) else False
-    ig_ok = publish_to_instagram(fake, test_image) if (IG_USER_ID and IG_ACCESS_TOKEN) else False
+    test_img_url = test_image
+    if composite:
+        test_img_url = save_deal_image_to_disk(fake["id"], composite) or test_image
+    fb_ok = publish_to_facebook(fake, test_img_url) if (FB_PAGE_ID and FB_PAGE_TOKEN) else False
+    ig_ok = publish_to_instagram(fake, test_img_url) if (IG_USER_ID and IG_ACCESS_TOKEN) else False
     report = f"📊 <b>Résultat du test complet</b>\n\n📢 Telegram : {'✅' if tg_ok else '❌'}\n📘 Facebook : {'✅' if fb_ok else '❌'}\n📸 Instagram : {'✅' if ig_ok else '❌'}"
     await update.message.reply_text(report, parse_mode=ParseMode.HTML)
 
@@ -1618,29 +1680,26 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         image = deal.get("image_url") or get_amazon_og_image(deal["amazon_url"], asin=deal.get("asin", ""))
         deal["published_at"] = paris_now().replace(tzinfo=None)
         composite = create_deal_image(image, deal, is_deal_of_day=is_urg) if image else None
-        final_image = composite or image
+        final_bytes = composite
+        image_public_url = image  # fallback
+        if final_bytes:
+            url_saved = save_deal_image_to_disk(deal["id"], final_bytes)
+            if url_saved:
+                image_public_url = url_saved
+                print(f"🖼️ Image sauvegardée : {url_saved}", flush=True)
         caption = build_caption(deal)
         try:
-            if final_image and final_image.startswith("data:image"):
-                try:
-                    b64_data = final_image.split(",", 1)[1]
-                    photo_bytes = io.BytesIO(base64.b64decode(b64_data))
-                    photo_bytes.name = "deal.png"
-                    await context.bot.send_photo(chat_id=CHANNEL_ID, photo=photo_bytes, caption=caption, parse_mode=ParseMode.HTML, reply_markup=build_keyboard(deal))
-                except Exception as e:
-                    print(f"⚠️ send_photo BytesIO échoué ({e}), fallback URL image", flush=True)
-                    if image:
-                        await context.bot.send_photo(chat_id=CHANNEL_ID, photo=image, caption=caption, parse_mode=ParseMode.HTML, reply_markup=build_keyboard(deal))
-                    else:
-                        await context.bot.send_message(chat_id=CHANNEL_ID, text=caption, parse_mode=ParseMode.HTML, reply_markup=build_keyboard(deal))
-            elif final_image:
-                await context.bot.send_photo(chat_id=CHANNEL_ID, photo=final_image, caption=caption, parse_mode=ParseMode.HTML, reply_markup=build_keyboard(deal))
+            if final_bytes:
+                pb = io.BytesIO(final_bytes); pb.name = "deal.png"
+                await context.bot.send_photo(chat_id=CHANNEL_ID, photo=pb, caption=caption, parse_mode=ParseMode.HTML, reply_markup=build_keyboard(deal))
+            elif image:
+                await context.bot.send_photo(chat_id=CHANNEL_ID, photo=image, caption=caption, parse_mode=ParseMode.HTML, reply_markup=build_keyboard(deal))
             else:
                 await context.bot.send_message(chat_id=CHANNEL_ID, text=caption, parse_mode=ParseMode.HTML, reply_markup=build_keyboard(deal))
 
-            ig_ok = publish_to_instagram(deal, image) if (IG_USER_ID and IG_ACCESS_TOKEN and image) else False
-            fb_ok = publish_to_facebook(deal, image) if (FB_PAGE_ID and FB_PAGE_TOKEN) else False
-            db_save_published(deal, final_image)
+            ig_ok = publish_to_instagram(deal, image_public_url) if (IG_USER_ID and IG_ACCESS_TOKEN and image_public_url) else False
+            fb_ok = publish_to_facebook(deal, image_public_url) if (FB_PAGE_ID and FB_PAGE_TOKEN and image_public_url) else False
+            db_save_published(deal, image_public_url)
             db_inc_stat(is_urg)
             db_remove_pending(uid); PENDING.pop(uid, None)
             if not is_urg:
@@ -1763,6 +1822,7 @@ async def expire_job(context: ContextTypes.DEFAULT_TYPE):
             except Exception: pass
         db_remove_pending(uid); PENDING.pop(uid, None)
     if expired: print(f"⏰ {len(expired)} deal(s) expiré(s)", flush=True)
+    _cleanup_old_images()
 
 async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
     s, _ = db_get_today_stats()
@@ -1774,8 +1834,9 @@ async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
 
 # ---------- MAIN ----------
 def main():
+    os.makedirs(DEAL_IMAGES_DIR, exist_ok=True)
     threading.Thread(target=run_health_server, daemon=True).start()
-    print("🤖 FlashDeal v1.2.27 en écoute...", flush=True)
+    print("🤖 FlashDeal v1.2.28 en écoute...", flush=True)
     db_init()
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_ok = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
