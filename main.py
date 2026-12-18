@@ -441,7 +441,7 @@ def db_get_click_stats() -> list[dict]:
                     COALESCE(SUM(CASE WHEN c.button_type='historique' THEN 1 ELSE 0 END), 0)
                 FROM published_deals p
                 LEFT JOIN click_stats c ON c.deal_id = p.deal_id
-                GROUP BY p.deal_id, p.title
+                GROUP BY p.deal_id, p.title, p.published_at
                 ORDER BY p.published_at DESC
                 LIMIT 20
             """)
@@ -1363,7 +1363,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ig_status = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v1.2.21</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v1.2.22</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"📸 Instagram : {ig_status}\n"
@@ -1380,7 +1380,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/test — test complet sur Telegram + Facebook + Instagram\n"
         "/cancel — vide la file d'attente\n\n"
         "🤖 <b>Auto</b> : urgents immédiats, standards 8-10/12-14/18-20h, max 5/jour, validité 4h\n"
-        "🎨 <b>v1.2.21</b> : liseré header + tagline + tri « Meilleure remise »",
+        "🎨 <b>v1.2.22</b> : fix /stats (GROUP BY) + ajout lxml + TTL 24h site",
         parse_mode=ParseMode.HTML)
 
 async def stats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1609,7 +1609,7 @@ async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
 # ---------- MAIN ----------
 def main():
     threading.Thread(target=run_health_server, daemon=True).start()
-    print("🤖 FlashDeal v1.2.21 en écoute...", flush=True)
+    print("🤖 FlashDeal v1.2.22 en écoute...", flush=True)
     db_init()
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_ok = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
