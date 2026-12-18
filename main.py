@@ -829,13 +829,13 @@ class HealthHandler(BaseHTTPRequestHandler):
     html {{ scroll-behavior: smooth; }}
     body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f5f5f7; color: #1d1d1f; line-height: 1.5; -webkit-font-smoothing: antialiased; }}
     .top-stripe {{ height: 3px; background: #ff6b35; }}
-    .header {{ background: #ffffff; border-bottom: 1px solid #e5e5ea; padding: 12px 16px 10px; display: flex; align-items: center; gap: 12px; }}
+    .header {{ background: #ffffff; border-bottom: 3px solid #ff6b35; padding: 12px 16px 10px; display: flex; align-items: center; gap: 12px; }}
     .logo {{ height: 56px; width: 56px; border-radius: 8px; flex-shrink: 0; display: block; object-fit: contain; background: #fff; }}
     .brand {{ flex: 1; min-width: 0; }}
     .title {{ font-size: 1.4em; font-weight: 700; color: #1d1d1f; line-height: 1.2; white-space: nowrap; }}
     .title .bolt {{ color: #ff6b35; }}
     .niches {{ margin-top: 2px; font-size: 12px; line-height: 1.3; color: #6e6e73; }}
-    .tagline {{ margin-top: 1px; font-size: 10px; font-style: italic; line-height: 1.3; color: #9a9aa0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
+    .tagline {{ margin-top: 2px; font-size: 11px; font-style: italic; line-height: 1.3; color: #9a9aa0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
     .pill {{ flex-shrink: 0; background: #f5f5f7; color: #555; border-radius: 20px; padding: 6px 12px; font-size: 12px; white-space: nowrap; cursor: pointer; border: none; }}
     .container {{ max-width: 800px; margin: 10px auto 0; padding: 0 16px 16px; }}
     .toolbar {{ display: flex; gap: 10px; margin-bottom: 12px; }}
@@ -895,7 +895,7 @@ class HealthHandler(BaseHTTPRequestHandler):
     @media (min-width: 640px) {{
         .btn-row {{ grid-template-columns: repeat(4, 1fr); }}
     }}
-    @media (max-width: 420px) {{
+    @media (max-width: 340px) {{
         .tagline {{ display: none; }}
     }}
     @media (max-width: 360px) {{
@@ -920,7 +920,7 @@ class HealthHandler(BaseHTTPRequestHandler):
             <input type="search" class="search-input" id="searchInput" placeholder="Rechercher un deal...">
             <select class="sort-select" id="sortSelect">
                 <option value="recent">Plus récent</option>
-                <option value="discount">Meilleur deal</option>
+                <option value="discount">Meilleure remise</option>
                 <option value="price-asc">Prix ↑</option>
                 <option value="price-desc">Prix ↓</option>
             </select>
@@ -1363,7 +1363,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ig_status = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v1.2.20</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v1.2.21</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"📸 Instagram : {ig_status}\n"
@@ -1380,7 +1380,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/test — test complet sur Telegram + Facebook + Instagram\n"
         "/cancel — vide la file d'attente\n\n"
         "🤖 <b>Auto</b> : urgents immédiats, standards 8-10/12-14/18-20h, max 5/jour, validité 4h\n"
-        "🎨 <b>v1.2.20</b> : site TTL 24h + header mobile clean + tri « Meilleur deal »",
+        "🎨 <b>v1.2.21</b> : liseré header + tagline + tri « Meilleure remise »",
         parse_mode=ParseMode.HTML)
 
 async def stats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1609,7 +1609,7 @@ async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
 # ---------- MAIN ----------
 def main():
     threading.Thread(target=run_health_server, daemon=True).start()
-    print("🤖 FlashDeal v1.2.20 en écoute...", flush=True)
+    print("🤖 FlashDeal v1.2.21 en écoute...", flush=True)
     db_init()
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_ok = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
