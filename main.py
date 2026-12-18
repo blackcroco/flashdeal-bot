@@ -208,7 +208,7 @@ def get_hashtags(title: str, category: str = "") -> str:
 
 QUOTA_MAX_STANDARD = 5
 QUOTA_MIN_STANDARD = 3
-VALIDITY_HOURS = 12
+VALIDITY_HOURS = 4
 NIGHT_START = 23
 NIGHT_END   = 7
 SLOT_MORNING = (8, 10)
@@ -489,7 +489,7 @@ def build_keepa_url(asin: str, amazon_url: str = "") -> str:
     keepa_code = mapping.get(domain, "1")
     return f"https://keepa.com/#!product/{keepa_code}-{asin}"
 
-# ---------- IMAGE COMPOSITE ----------
+# ---------- IMAGE COMPOSITE (Option 3 élégante) ----------
 def _get_font(size: int):
     try: return ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", size)
     except Exception:
@@ -509,67 +509,99 @@ def _truncate_text(draw, text, font, max_width):
     return text + "…"
 
 def create_deal_image(amazon_image_url: str, deal: dict, remaining_str: str = "") -> str | None:
+    """
+    Option 3 élégante :
+    - Fond blanc → gris très léger en bas
+    - Badge "✓ Vérifié FlashDeal" (fond noir, texte blanc, en haut à gauche)
+    - Compte à rebours discret (gris, en haut à droite)
+    - -55% en gros chiffre gris foncé à gauche
+    - ÉCONOMISEZ en tout petit au-dessus
+    - Ancien prix barré gris + prix promo très gros noir
+    - Économisez XX € en italique gris
+    - Image Amazon au centre (zone 800x680)
+    - Titre en bas
+    """
     if not amazon_image_url: return None
     try:
         r = requests.get(amazon_image_url, timeout=10, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
         if r.status_code != 200: return None
         img = Image.open(io.BytesIO(r.content)).convert("RGB")
-        img.thumbnail((800, 700), Image.LANCZOS)
+        img.thumbnail((800, 680), Image.LANCZOS)
+
         W, H = 800, 1000
         canvas = Image.new("RGB", (W, H), (255, 255, 255))
-        x = (W - img.width) // 2
-        y = 180 + (700 - img.height) // 2
-        canvas.paste(img, (x, y))
         draw = ImageDraw.Draw(canvas)
-        title = deal.get("title", "Deal Amazon")
-        price = deal.get("price", "")
-        old_price = deal.get("old_price", "")
-        discount = deal.get("discount")
-        draw.rectangle([0, 0, W, 180], fill=(255, 107, 53))
+        # Dégradé doux du blanc vers gris très léger en bas (100px)
+        for i in range(100):
+            y = H - 100 + i
+            gray = int(255 - (i * 5 / 100))
+            draw.line([(0, y), (W, y)], fill=(gray, gray, gray))
+
+        # ---------- BANDEAU HAUT (190px) : header élégant ----------
+        # Badge "✓ Vérifié FlashDeal" (fond noir, texte blanc)
         badge_text = "✓ Vérifié FlashDeal"
-        font_badge = _get_font(20)
-        bw = draw.textlength(badge_text, font=font_badge) + 24
-        draw.rounded_rectangle([16, 12, 16 + bw, 46], radius=8, fill=(0, 0, 0))
-        draw.text((28, 17), badge_text, font=font_badge, fill=(255, 255, 255))
-        font_offer = _get_font(22)
-        offer_text = "Offre limitée"
-        offer_w = draw.textlength(offer_text, font=font_offer) + 20
-        draw.rounded_rectangle([W - offer_w - 16, 12, W - 16, 46], radius=8, fill=(31, 111, 235))
-        draw.text((W - offer_w - 6, 16), offer_text, font=font_offer, fill=(255, 255, 255))
-        font_old = _get_font(26)
-        font_promo = _get_font(48)
-        font_econ = _get_font(22)
-        font_discount = _get_font(34)
-        text_old_y = 60
-        if old_price:
-            text_old = f"{old_price} €"
-            draw.text((24, text_old_y), text_old, font=font_old, fill=(255, 255, 255))
-            bbox = draw.textbbox((24, text_old_y), text_old, font=font_old)
-            draw.line([(bbox[0], (bbox[1] + bbox[3]) // 2), (bbox[2], (bbox[1] + bbox[3]) // 2)], fill=(255, 0, 0), width=3)
-        if price:
-            draw.text((24, 95), f"{price} €", font=font_promo, fill=(255, 255, 255))
-        if old_price and price:
+        font_badge = _get_font(18)
+        bw = draw.textlength(badge_text, font=font_badge) + 20
+        draw.rounded_rectangle([24, 20, 24 + bw, 48], radius=6, fill=(29, 29, 31))
+        draw.text((34, 24), badge_text, font=font_badge, fill=(255, 255, 255))
+
+        # Compte à rebours discret (gris) en haut à droite
+        if remaining_str:
+            font_cd = _get_font(18)
+            cd_w = draw.textlength(remaining_str, font=font_cd) + 20
+            draw.rounded_rectangle([W - cd_w - 24, 20, W - 24, 48], radius=6, fill=(243, 244, 246))
+            draw.text((W - cd_w - 14, 24), remaining_str, font=font_cd, fill=(107, 114, 128))
+
+        # Gros -55% à gauche
+        font_discount = _get_font(60)
+        font_econ_label = _get_font(14)
+        font_price = _get_font(46)
+        font_old = _get_font(20)
+        font_econ_italic = _get_font_regular(20)
+
+        if deal.get("discount"):
+            discount_text = f"-{deal['discount']}%"
+            # Label "ÉCONOMISEZ" au-dessus
+            draw.text((24, 62), "ÉCONOMISEZ", font=font_econ_label, fill=(107, 114, 128))
+            # Gros chiffre
+            draw.text((24, 78), discount_text, font=font_discount, fill=(29, 29, 31))
+
+        # Prix promo + ancien prix à droite du -55%
+        if deal.get("price"):
+            # Prix promo en très gros noir
+            price_text = f"{deal['price']} €"
+            draw.text((280, 88), price_text, font=font_price, fill=(29, 29, 31))
+        if deal.get("old_price"):
+            old_text = f"{deal['old_price']} €"
+            old_x = 280
+            old_y = 60
+            draw.text((old_x, old_y), old_text, font=font_old, fill=(156, 163, 175))
+            bbox = draw.textbbox((old_x, old_y), old_text, font=font_old)
+            draw.line([(bbox[0], (bbox[1] + bbox[3]) // 2), (bbox[2], (bbox[1] + bbox[3]) // 2)], fill=(156, 163, 175), width=2)
+
+        # Économie en italique gris
+        if deal.get("old_price") and deal.get("price"):
             try:
-                o = float(old_price.replace(",", "."))
-                n = float(price.replace(",", "."))
+                o = float(deal["old_price"].replace(",", "."))
+                n = float(deal["price"].replace(",", "."))
                 econ = o - n
                 if econ > 0:
                     econ_text = f"Économisez {econ:.2f} €".replace(".", ",")
-                    draw.text((24, 148), econ_text, font=font_econ, fill=(255, 255, 255))
+                    draw.text((280, 148), econ_text, font=font_econ_italic, fill=(107, 114, 128))
             except ValueError: pass
-        if discount:
-            box_w, box_h = 200, 80
-            bx = W - box_w - 24
-            by = 60
-            draw.rounded_rectangle([bx, by, bx + box_w, by + box_h], radius=12, fill=(31, 111, 235))
-            text = f"-{discount}%"
-            tw = draw.textlength(text, font=font_discount)
-            draw.text((bx + (box_w - tw) // 2, by + 16), text, font=font_discount, fill=(255, 255, 255))
-        draw.rectangle([0, H - 120, W, H], fill=(255, 255, 255))
+
+        # ---------- IMAGE AMAZON ----------
+        x = (W - img.width) // 2
+        y = 190 + (680 - img.height) // 2
+        canvas.paste(img, (x, y))
+
+        # ---------- BANDEAU BAS (titre) ----------
+        title_text = deal.get("title", "Deal Amazon")
         font_title = _get_font_regular(26)
-        title_short = _truncate_text(draw, title, font_title, W - 40)
+        title_short = _truncate_text(draw, title_text, font_title, W - 40)
         tw = draw.textlength(title_short, font=font_title)
         draw.text(((W - tw) // 2, H - 60), title_short, font=font_title, fill=(29, 29, 31))
+
         buf = io.BytesIO()
         canvas.save(buf, format="PNG", optimize=True)
         b64 = base64.b64encode(buf.getvalue()).decode("ascii")
@@ -625,8 +657,7 @@ def publish_to_instagram(deal: dict, image_url: str | None) -> bool:
                 st = r_st.json()
                 status = st.get("status_code", "")
                 print(f"📸 Container IG status : {status} (tentative {attempt + 1}/6)", flush=True)
-                if status == "FINISHED":
-                    break
+                if status == "FINISHED": break
                 if status == "ERROR":
                     print(f"⚠️ Container IG en erreur : {st}", flush=True); return False
             except Exception as e:
@@ -657,7 +688,7 @@ def publish_to_facebook(deal: dict, image_url: str | None) -> bool:
     except Exception as e:
         print(f"⚠️ Exception Facebook : {e}", flush=True); return False
 
-# ---------- SERVEUR HTTP (v1.2.21) ----------
+# ---------- SERVEUR HTTP ----------
 class HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         ua = self.headers.get("User-Agent", "") or ""
@@ -819,22 +850,23 @@ class HealthHandler(BaseHTTPRequestHandler):
 <style>
     * {{ box-sizing: border-box; margin: 0; padding: 0; }}
     html {{ scroll-behavior: smooth; }}
-    body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f5f5f7; color: #1d1d1f; line-height: 1.5; }}
-    .top-accent {{ height: 3px; background: #ff6b35; }}
-    header {{ background: #ffffff; border-bottom: 1px solid #e5e5ea; box-shadow: 0 2px 8px rgba(0,0,0,0.04); padding: 10px 16px 8px; }}
-    .header-row {{ display: flex; align-items: center; justify-content: space-between; gap: 10px; }}
-    .brand {{ display: flex; align-items: center; gap: 10px; }}
-    .logo {{ height: 40px; width: auto; border-radius: 8px; }}
-    .brand-title {{ font-size: 1.3em; font-weight: 800; color: #1d1d1f; display: flex; align-items: center; gap: 4px; }}
-    .brand-title .bolt {{ font-size: 1em; color: #ff6b35; filter: drop-shadow(0 0 4px rgba(255,107,53,0.55)); }}
-    .active-pill {{ background: #f5f5f7; color: #555; padding: 6px 12px; border-radius: 20px; font-size: 12px; font-weight: 600; cursor: pointer; border: none; }}
-    .niche-line {{ color: #6e6e73; font-size: 12px; margin-top: 6px; }}
-    .tagline-bar {{ background: #f5f5f7; padding: 8px 16px; text-align: center; font-size: 12px; font-style: italic; color: #6e6e73; }}
-    .container {{ max-width: 800px; margin: 14px auto; padding: 0 15px; }}
-    .search-row {{ display: flex; gap: 8px; margin-bottom: 10px; }}
-    .search-input, .sort-select {{ padding: 10px 12px; border: 1px solid #ddd; border-radius: 10px; font-size: 14px; background: white; color: #1d1d1f; }}
-    .search-input {{ flex: 1; }}
-    .sort-select {{ flex: 0 0 44%; }}
+    body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f5f5f7; color: #1d1d1f; line-height: 1.5; -webkit-font-smoothing: antialiased; }}
+    .top-stripe {{ height: 3px; background: #ff6b35; }}
+    .header {{ background: #ffffff; border-bottom: 1px solid #e5e5ea; padding: 12px 16px 10px; display: flex; align-items: center; gap: 12px; }}
+    .logo {{ height: 56px; width: 56px; border-radius: 8px; flex-shrink: 0; display: block; object-fit: contain; background: #fff; }}
+    .brand {{ flex: 1; min-width: 0; }}
+    .title {{ font-size: 1.4em; font-weight: 700; color: #1d1d1f; line-height: 1.2; white-space: nowrap; }}
+    .title .bolt {{ color: #ff6b35; }}
+    .niches {{ margin-top: 2px; font-size: 12px; line-height: 1.3; color: #6e6e73; }}
+    .tagline {{ margin-top: 1px; font-size: 10px; font-style: italic; line-height: 1.3; color: #9a9aa0; }}
+    .pill {{ flex-shrink: 0; background: #f5f5f7; color: #555; border-radius: 20px; padding: 6px 12px; font-size: 12px; white-space: nowrap; cursor: pointer; border: none; }}
+    .container {{ max-width: 800px; margin: 10px auto 0; padding: 0 16px 16px; }}
+    .toolbar {{ display: flex; gap: 10px; margin-bottom: 12px; }}
+    .search-input {{ flex: 1; min-width: 0; height: 46px; border: 1px solid #e0e0e5; border-radius: 16px; background: #fff; padding: 0 16px; font: inherit; font-size: 15px; color: #1d1d1f; outline: none; }}
+    .search-input::placeholder {{ color: #6e6e73; }}
+    .search-input:focus {{ border-color: #ff6b35; }}
+    .sort-select {{ height: 46px; border: 1px solid #e0e0e5; border-radius: 16px; background: #fff; padding: 0 10px; font: inherit; font-size: 15px; color: #1d1d1f; outline: none; }}
+    .sort-select:focus {{ border-color: #ff6b35; }}
     .filters {{ display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }}
     .filter-btn {{ padding: 6px 14px; border-radius: 20px; border: 1px solid #ddd; background: white; color: #555; font-size: 13px; cursor: pointer; }}
     .filter-btn.active {{ background: #ff6b35; color: white; border-color: #ff6b35; }}
@@ -874,6 +906,7 @@ class HealthHandler(BaseHTTPRequestHandler):
     .countdown.expired {{ color: #999; }}
     .empty {{ text-align: center; padding: 40px 20px; background: white; border-radius: 16px; border: 1px solid #eee; }}
     footer {{ text-align: center; padding: 30px 15px; color: #888; font-size: 0.85em; }}
+    footer .join-title {{ font-size: 15px; font-weight: 700; color: #1d1d1f; margin-bottom: 12px; }}
     footer .social-links {{ display: flex; justify-content: center; gap: 10px; flex-wrap: wrap; margin: 15px 0; }}
     footer .social-links a {{ display: inline-flex; align-items: center; gap: 8px; padding: 10px 18px; background: white; border-radius: 20px; text-decoration: none; font-weight: 600; color: #1d1d1f; font-size: 14px; box-shadow: 0 2px 8px rgba(0,0,0,0.06); border: 1px solid #eee; }}
     footer .social-links svg {{ width: 20px; height: 20px; flex-shrink: 0; }}
@@ -885,29 +918,31 @@ class HealthHandler(BaseHTTPRequestHandler):
     @media (min-width: 640px) {{
         .btn-row {{ grid-template-columns: repeat(4, 1fr); }}
     }}
+    @media (max-width: 360px) {{
+        .pill {{ padding: 6px 10px; font-size: 11px; }}
+        .title {{ font-size: 1.25em; }}
+    }}
 </style>
 </head>
 <body>
-    <div class="top-accent"></div>
-    <header>
-        <div class="header-row">
-            <div class="brand">
-                <img src="{LOGO_URL}" alt="FlashDeal" class="logo">
-                <div class="brand-title"><span class="bolt">⚡</span> FlashDeal <span class="bolt">⚡</span></div>
-            </div>
-            <button class="active-pill" onclick="document.getElementById('dealsList').scrollIntoView({{behavior:'smooth'}})">🔥 {count_label}</button>
+    <div class="top-stripe"></div>
+    <header class="header">
+        <img class="logo" src="{LOGO_URL}" alt="FlashDeal">
+        <div class="brand">
+            <div class="title"><span class="bolt">⚡</span> FlashDeal <span class="bolt">⚡</span></div>
+            <div class="niches">Maison • Cuisine • Beauté • Déco</div>
+            <div class="tagline">Les meilleurs bons plans, vérifiés chaque jour.</div>
         </div>
-        <div class="niche-line">Maison • Cuisine • Beauté • Déco</div>
+        <button class="pill" onclick="document.getElementById('dealsList').scrollIntoView({{behavior:'smooth'}})">🔥 {count_label}</button>
     </header>
-    <div class="tagline-bar">Les meilleurs bons plans, vérifiés chaque jour.</div>
     <div class="container">
-        <div class="search-row">
-            <input type="text" class="search-input" id="searchInput" placeholder="Rechercher un deal...">
+        <div class="toolbar">
+            <input type="search" class="search-input" id="searchInput" placeholder="Rechercher un deal...">
             <select class="sort-select" id="sortSelect">
                 <option value="recent">Plus récent</option>
-                <option value="discount">Meilleurs deals</option>
-                <option value="price-asc">Prix croissant</option>
-                <option value="price-desc">Prix décroissant</option>
+                <option value="discount">Meilleur %</option>
+                <option value="price-asc">Prix ↑</option>
+                <option value="price-desc">Prix ↓</option>
             </select>
         </div>
         {bandeau_html}
@@ -915,6 +950,7 @@ class HealthHandler(BaseHTTPRequestHandler):
         <div id="dealsList">{deals_html}</div>
     </div>
     <footer>
+        <p class="join-title">Rejoignez-nous</p>
         <div class="social-links">
             <a href="{TELEGRAM_URL}" target="_blank" rel="noopener">
                 <svg viewBox="0 0 24 24" fill="#26A5E4"><path d="M12 0C5.373 0 0 5.373 0 12s5.373 12 12 12 12-5.373 12-12S18.627 0 12 0zm5.562 8.161c-.18 1.897-.962 6.502-1.359 8.627-.168.9-.5 1.201-.82 1.23-.697.064-1.226-.461-1.901-.903-1.056-.692-1.653-1.123-2.678-1.799-1.185-.781-.417-1.21.258-1.911.177-.184 3.247-2.977 3.307-3.23.007-.032.014-.15-.056-.212s-.174-.041-.249-.024c-.106.024-1.793 1.139-5.062 3.345-.479.329-.913.489-1.302.481-.428-.009-1.252-.242-1.865-.442-.75-.245-1.347-.375-1.296-.79.027-.216.325-.437.893-.663 3.498-1.524 5.831-2.529 6.998-3.014 3.332-1.386 4.025-1.627 4.476-1.635.099-.002.321.023.465.141.121.099.155.232.171.325.016.094.035.308.02.475z"/></svg>
@@ -1347,7 +1383,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ig_status = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v1.2.21</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v1.2.18</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"📸 Instagram : {ig_status}\n"
@@ -1363,8 +1399,8 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/stats — statistiques des clics (admin uniquement)\n"
         "/test — test complet sur Telegram + Facebook + Instagram\n"
         "/cancel — vide la file d'attente\n\n"
-        "🤖 <b>Auto</b> : urgents immédiats, standards 8-10/12-14/18-20h, max 5/jour, validité 12h\n"
-        "🎯 <b>v1.2.21</b> : bandeau Deal du jour rouge encadré + tri 'Meilleurs deals'",
+        "🤖 <b>Auto</b> : urgents immédiats, standards 8-10/12-14/18-20h, max 5/jour, validité 4h\n"
+        "🎨 <b>v1.2.18</b> : image élégante + header maquette + rejoignez-nous",
         parse_mode=ParseMode.HTML)
 
 async def stats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1577,7 +1613,7 @@ async def expire_job(context: ContextTypes.DEFAULT_TYPE):
     for item in expired:
         uid = item["uid"]; msg_id = item["message_id"]
         if msg_id:
-            try: await context.bot.edit_message_caption(chat_id=MOD_GROUP_ID, message_id=msg_id, caption="⏰ <b>Deal expiré</b> (plus de 12h sans validation)", parse_mode=ParseMode.HTML)
+            try: await context.bot.edit_message_caption(chat_id=MOD_GROUP_ID, message_id=msg_id, caption="⏰ <b>Deal expiré</b> (plus de 4h sans validation)", parse_mode=ParseMode.HTML)
             except Exception: pass
         db_remove_pending(uid); PENDING.pop(uid, None)
     if expired: print(f"⏰ {len(expired)} deal(s) expiré(s)", flush=True)
@@ -1593,7 +1629,7 @@ async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
 # ---------- MAIN ----------
 def main():
     threading.Thread(target=run_health_server, daemon=True).start()
-    print("🤖 FlashDeal v1.2.21 en écoute...", flush=True)
+    print("🤖 FlashDeal v1.2.18 en écoute...", flush=True)
     db_init()
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_ok = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
