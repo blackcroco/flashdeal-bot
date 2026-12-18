@@ -4,5 +4,4 @@ beautifulsoup4
 psycopg2-binary
 Pillow==12.0.0
 requests
-imageio[ffmpeg]==2.36.0
-numpy
+lxml
