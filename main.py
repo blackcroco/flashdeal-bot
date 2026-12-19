@@ -73,22 +73,89 @@ RSS_URLS = [
 ]
 
 NICHE_KEYWORDS = [
+    # --- Maison / Mobilier / Rangement ---
     "maison", "déco", "deco", "décoration", "decoration", "intérieur", "interieur",
     "meuble", "canapé", "canape", "fauteuil", "chaise", "table", "commode",
-    "armoire", "étagère", "etagere", "literie", "matelas", "oreiller", "couette",
-    "rideau", "tapis", "lampe", "luminaire", "miroir", "cadre",
-    "cuisine", "ustensile", "vaisselle", "casserole", "poêle", "poele",
-    "cafetière", "cafetiere", "robot cuiseur", "robot pâtissier", "mixeur",
-    "blender", "four", "micro-onde", "frigo", "réfrigérateur", "refrigerateur",
-    "lave-vaisselle", "lave-linge", "aspirateur", "électroménager", "electromenager",
-    "bouilloire", "grille-pain", "friteuse", "airfryer",
-    "beauté", "beaute", "parfum", "crème", "creme", "soin", "cosmétique", "cosmetique",
-    "shampoing", "cheveux", "maquillage", "skincare", "sérum", "serum",
-    "jardin", "jardinage", "bricolage", "outil", "outillage", "barbecue",
-    "piscine", "tondeuse", "arrosage", "potager", "chauffage", "radiateur",
-    "perceuse", "visseuse", "scie", "ponceuse", "échelle", "echelle",
-    "multimètre", "multimetre", "pince", "mesure", "boulonneuse",
+    "armoire", "étagère", "etagere", "bibliothèque", "bibliotheque", "buffet",
+    "vaisselier", "vitrine", "meuble tv", "meuble télé", "meuble tele",
+    "tabouret", "banc", "pouf", "banquette", "méridienne", "meridienne",
+    "table basse", "table à manger", "table a manger", "console", "secrétaire", "secretaire",
+    "bureau", "chaise de bureau", "fauteuil de bureau",
+    "rangement", "organiseur", "panier", "corbeille", "boîte de rangement", "boite de rangement",
+    "casier", "tiroir", "penderie", "dressing", "patère", "patere", "porte-manteau", "porte manteau",
+    "cintre", "coffre", "valise",
+    "literie", "matelas", "oreiller", "traversin", "couette", "drap", "housse", "parure de lit",
+    "protège-matelas", "protege matelas", "sommier", "tête de lit", "tete de lit",
+    "coussin", "plaid", "couverture", "jeté", "jete",
+    "rideau", "rideau occultant", "voilage", "store", "store enrouleur", "store vénitien",
+    "tapis", "tapis salon", "tapis chambre", "tapis cuisine", "tapis bain", "paillasson",
+    "lampe", "luminaire", "suspension", "applique", "plafonnier", "abat-jour", "abat jour",
+    "ampoule", "ampoule led", "guirlande", "guirlande lumineuse", "spot", "projecteur",
+    "miroir", "miroir mural", "cadre", "cadre photo", "tableau", "toile", "poster", "affiche",
+    "horloge", "réveil", "reveil", "vase", "bougie", "photophore", "diffuseur",
+    "parfum d'intérieur", "encens", "plante artificielle", "fleurs artificielles", "cache-pot",
+    "papier peint", "stickers muraux", "décor mural", "decor mural", "lambris",
+    "linge de maison", "serviette", "serviette de bain", "nappe", "set de table",
+    # --- Cuisine / Électroménager / Arts de la table ---
+    "cuisine", "ustensile", "vaisselle", "casserole", "poêle", "poele", "sauteuse",
+    "faitout", "marmite", "cocotte", "wok", "plancha", "crêpière", "crepiere",
+    "raclette", "fondue", "pierrade", "couteau", "couteaux", "planche à découper",
+    "planche a decouper", "éplucheur", "eplucheur", "râpe", "rape", "presse-ail",
+    "mortier", "balance de cuisine", "minuteur", "cafetière", "cafetiere", "machine à café",
+    "machine a cafe", "expresso", "bouilloire", "théière", "theiere", "grille-pain",
+    "grille pain", "four", "micro-onde", "micro onde", "friteuse", "airfryer", "air fryer",
+    "robot cuiseur", "multicuiseur", "robot pâtissier", "robot patissier",
+    "batteur", "mixeur", "blender", "hachoir", "presse-agrumes", "centrifugeuse",
+    "sorbetière", "sorbetiere", "yaourtière", "yaourtiere", "déshydrateur", "deshydrateur",
+    "gaufrier", "appareil à raclette", "lave-vaisselle", "lave-linge", "aspirateur",
+    "réfrigérateur", "refrigerateur", "frigo", "congélateur", "congelateur", "cave à vin",
+    "hotte", "plaque de cuisson", "plaque induction", "évier", "evier", "robinet", "mitigeur",
+    "filtre à eau", "carafe filtrante", "assiette", "bol", "tasse", "mug", "verre", "couverts",
+    "fourchette", "cuillère", "cuillere", "service de table", "carafe", "pichet", "plateau",
+    "boîte hermétique", "boite hermetique", "bocal", "pot à épices", "égouttoir", "egouttoir",
+    "poubelle", "composteur", "torchon", "éponge", "essuie-tout", "tablier",
+    "électroménager", "electromenager", "petit électroménager", "petit electromenager",
+    # --- Beauté / Soin / Hygiène ---
+    "beauté", "beaute", "parfum", "eau de toilette", "eau de parfum",
+    "crème", "creme", "crème visage", "crème corps", "soin", "cosmétique", "cosmetique",
+    "lotion", "gel douche", "savon", "shampoing", "shampooing", "après-shampoing",
+    "masque cheveux", "huile capillaire", "sérum", "serum", "acide hyaluronique",
+    "rétinol", "retinol", "vitamine c", "hydratant", "anti-âge", "anti-age",
+    "contour des yeux", "démaquillant", "demaquillant", "eau micellaire", "tonique",
+    "gommage", "exfoliant", "masque visage", "patch yeux",
+    "maquillage", "fond de teint", "poudre", "blush", "mascara", "rouge à lèvres",
+    "rouge a levres", "gloss", "eye-liner", "eyeliner", "palette maquillage",
+    "pinceau maquillage", "vernis", "dissolvant", "déodorant", "deodorant",
+    "rasoir", "rasoir électrique", "tondeuse barbe", "tondeuse cheveux",
+    "épilateur", "epilateur", "lisseur", "fer à lisser", "boucleur", "sèche-cheveux",
+    "seche-cheveux", "brosse à dents", "brosse a dents", "brosse à dents électrique",
+    "dentifrice", "fil dentaire", "bain de bouche", "brosse cheveux", "peigne",
+    "brosse nettoyante", "masseur visage", "rouleau de jade", "gua sha",
+    "crème solaire", "creme solaire", "autobronzant", "après-soleil", "apres-soleil",
+    "crème mains", "creme mains", "baume à lèvres", "baume a levres", "skincare",
+    "hygiène", "hygiene", "coupe menstruelle", "serviette hygiénique", "lingettes",
+    # --- Déco / Jardin / Bricolage ---
+    "jardin", "jardinage", "potager", "arrosage", "arroseur", "arrosoir", "tuyau d'arrosage",
+    "serre", "salon de jardin", "table de jardin", "chaise de jardin", "bain de soleil",
+    "hamac", "parasol", "tonnelle", "pergola", "barbecue", "fumoir",
+    "piscine", "piscine hors-sol", "pompe piscine", "robot piscine",
+    "trampoline", "balançoire", "balancoire", "cabane",
+    "tondeuse", "tondeuse gazon", "taille-haie", "taille haie", "coupe-bordure",
+    "souffleur", "tronçonneuse", "tronconneuse", "sécateur", "secateur", "débroussailleuse",
+    "engrais", "terreau", "graines", "pot de fleur", "pot de fleurs", "jardinière", "jardiniere",
+    "clôture", "cloture", "brise-vue", "chauffage", "radiateur", "poêle à bois", "poele a bois",
+    "bricolage", "outil", "outillage", "boîte à outils", "boite a outils",
+    "perceuse", "perceuse visseuse", "visseuse", "boulonneuse", "meuleuse", "ponceuse",
+    "scie", "scie circulaire", "scie sauteuse", "marteau", "tournevis", "clé plate",
+    "cle plate", "clé à molette", "niveau", "mètre ruban", "metre ruban", "équerre", "equerre",
+    "pince", "pinceau", "rouleau", "pistolet à colle", "pistolet a colle", "colle",
+    "silicone", "ruban adhésif", "ruban adhesif", "échelle", "echelle", "escabeau",
+    "brouette", "pelle", "établi", "etabli", "servante", "rangement atelier",
+    "vis", "cheville", "boulon", "écrou", "ecrou", "cadenas", "serrure", "poignée", "poignee",
+    "charnière", "charniere", "peinture", "enduit", "plâtre", "platre", "papier de verre",
+    "abrasif", "disque diamant", "foret", "mèche", "meche", "multimètre", "multimetre",
 ]
+
 BLACKLIST_KEYWORDS = [
     "blu-ray", "blu ray", "bluray", "dvd", "cd audio", "vinyle", "vinyl", "album",
     "livre", "roman", "manga", "comic", "bd ",
@@ -97,14 +164,19 @@ BLACKLIST_KEYWORDS = [
     "jeu switch", "jeu xbox", "jeu playstation",
     "film", "série tv", "coffret collector",
     "alienware", "pc portable", "ordinateur portable", "laptop", "chromebook",
-    "pc gamer", "pc gaming", "gaming", "gamer", "souris gamer", "clavier gamer",
-    "casque gamer", "écran gamer", "ecran gamer", "carte graphique", "processeur",
-    "nvidia", "geforce", "rtx ", "gtx ", "radeon", "core i7", "core i9", "ryzen",
-    "macbook", "tablette graphique", "disque dur interne", "ssd interne",
-    "barrette mémoire", "barrette memoire", "unité centrale", "unite centrale",
-    "pc bureau", "pc fixe", "msi ", "rog ", "razer blade", "framework laptop",
-    "barrette ram", "ram ddr",
+    "pc gamer", "pc gaming", "gaming", "gamer",
+    "souris gamer", "souris gaming", "clavier gamer", "clavier gaming",
+    "clavier", "keyboard", "cooler master", "ck720",
+    "casque gamer", "casque gaming", "écran gamer", "ecran gamer",
+    "carte graphique", "processeur", "nvidia", "geforce", "rtx ", "gtx ",
+    "radeon", "core i7", "core i9", "ryzen", "macbook", "tablette graphique",
+    "disque dur interne", "ssd interne", "barrette mémoire", "barrette memoire",
+    "unité centrale", "unite centrale", "pc bureau", "pc fixe", "msi ", "rog ",
+    "razer blade", "framework laptop", "barrette ram", "ram ddr",
+    "smartphone", "téléphone portable", "telephone portable", "iphone", "android",
+    "écran pc", "ecran pc", "moniteur", "webcam", "imprimante", "scanner",
 ]
+
 URGENT_KEYWORDS = [
     "flash", "erreur de prix", "erreur prix", "stock limité", "stock limite",
     "jusqu'à épuisement", "vente flash", "prix cassé", "prix casse",
@@ -1421,7 +1493,22 @@ def is_blacklisted(deal: dict) -> bool:
 def matches_niche(deal: dict) -> bool:
     if is_blacklisted(deal): return False
     text = ((deal.get("title", "") or "") + " " + (deal.get("source_link", "") or "") + " " + (deal.get("summary_text", "") or "")).lower()
-    return any(kw in text for kw in NICHE_KEYWORDS)
+    if not any(kw in text for kw in NICHE_KEYWORDS):
+        return False
+    discount = deal.get("discount") or 0
+    price = 0.0
+    try:
+        if deal.get("price"):
+            price = float(deal["price"].replace(",", "."))
+    except ValueError:
+        price = 0.0
+    if discount < 20:
+        return False
+    if discount < 25 and price <= 100:
+        return False
+    if not deal.get("price"):
+        return False
+    return True
 
 def is_urgent(deal: dict) -> bool:
     title = deal.get("title", "").lower()
@@ -1575,7 +1662,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ig_status = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v1.3.1</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v1.3.2</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"📸 Instagram : {ig_status}\n"
@@ -1592,7 +1679,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/test — test complet sur Telegram + Facebook + Instagram\n"
         "/cancel — vide la file d'attente\n\n"
         "🤖 <b>Auto</b> : urgents immédiats, standards 8-10/12-14/18-20h, max 5/jour, validité 4h\n"
-        "🎨 <b>v1.3.1</b> : légendes Insta/FB sans ~~~ + lien bio Insta",
+        "🎯 <b>v1.3.2</b> : niche élargie + filtre qualité (remise ≥ 25% ou ≥ 20% si > 100€)",
         parse_mode=ParseMode.HTML)
 
 async def stats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1832,7 +1919,7 @@ async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
 def main():
     os.makedirs(DEAL_IMAGES_DIR, exist_ok=True)
     threading.Thread(target=run_health_server, daemon=True).start()
-    print("🤖 FlashDeal v1.3.1 en écoute...", flush=True)
+    print("🤖 FlashDeal v1.3.2 en écoute...", flush=True)
     db_init()
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_ok = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
