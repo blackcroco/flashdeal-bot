@@ -70,7 +70,12 @@ BANNER_URL = "https://raw.githubusercontent.com/blackcroco/flashdeal-bot/main/Ba
 
 DEAL_IMAGES_DIR = "/tmp/deal_images"
 
-# 6 flux Dealabs valides + CamelCamelCamel FR (100% Amazon)
+# ---------- OPTIMISATIONS v1.3.6 ----------
+MAX_ITEMS_PER_FEED = 25
+MAX_ITEMS_CAMELCAMEL = 20
+FETCH_TIMEOUT = 6
+_scan_running = False
+
 RSS_URLS = [
     os.getenv("RSS_URL", "https://www.dealabs.com/rss/nouveaux"),
     "https://www.dealabs.com/rss/tendance",
@@ -82,7 +87,6 @@ RSS_URLS = [
 ]
 
 NICHE_KEYWORDS = [
-    # --- Maison / Mobilier / Rangement ---
     "maison", "déco", "deco", "décoration", "decoration", "intérieur", "interieur",
     "meuble", "canapé", "canape", "fauteuil", "chaise", "table", "commode",
     "armoire", "étagère", "etagere", "bibliothèque", "bibliotheque", "buffet",
@@ -105,7 +109,6 @@ NICHE_KEYWORDS = [
     "parfum d'intérieur", "encens", "plante artificielle", "fleurs artificielles", "cache-pot",
     "papier peint", "stickers muraux", "décor mural", "decor mural", "lambris",
     "linge de maison", "serviette", "serviette de bain", "nappe", "set de table",
-    # --- Cuisine / Électroménager / Arts de la table ---
     "cuisine", "ustensile", "vaisselle", "casserole", "poêle", "poele", "sauteuse",
     "faitout", "marmite", "cocotte", "wok", "plancha", "crêpière", "crepiere",
     "raclette", "fondue", "pierrade", "couteau", "couteaux", "planche à découper",
@@ -124,7 +127,6 @@ NICHE_KEYWORDS = [
     "boîte hermétique", "boite hermetique", "bocal", "pot à épices", "égouttoir", "egouttoir",
     "poubelle", "composteur", "torchon", "éponge", "essuie-tout", "tablier",
     "électroménager", "electromenager", "petit électroménager", "petit electromenager",
-    # --- Beauté / Soin / Hygiène ---
     "beauté", "beaute", "parfum", "eau de toilette", "eau de parfum",
     "crème", "creme", "crème visage", "crème corps", "soin", "cosmétique", "cosmetique",
     "lotion", "gel douche", "savon", "shampoing", "shampooing", "après-shampoing",
@@ -143,7 +145,6 @@ NICHE_KEYWORDS = [
     "crème solaire", "creme solaire", "autobronzant", "après-soleil", "apres-soleil",
     "crème mains", "creme mains", "baume à lèvres", "baume a levres", "skincare",
     "hygiène", "hygiene", "coupe menstruelle", "serviette hygiénique", "lingettes",
-    # --- Déco / Jardin / Bricolage ---
     "jardin", "jardinage", "potager", "arrosage", "arroseur", "arrosoir", "tuyau d'arrosage",
     "serre", "salon de jardin", "table de jardin", "chaise de jardin", "bain de soleil",
     "hamac", "parasol", "tonnelle", "pergola", "barbecue", "fumoir",
@@ -1325,7 +1326,7 @@ def run_health_server():
     server.serve_forever()
 
 # ---------- HELPERS AMAZON ----------
-def fetch_url_smart(url: str, timeout: int = 12):
+def fetch_url_smart(url: str, timeout: int = FETCH_TIMEOUT):
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36", "Accept-Language": "fr-FR,fr;q=0.9,en;q=0.8"}
     if HAS_CURL_CFFI:
         try:
@@ -1393,7 +1394,6 @@ def extract_amazon_link(entry, scrape_fallback: bool = True, stats: dict | None 
     if "amazon." in link.lower() or "amzn." in link.lower():
         clean = link.split("?")[0].split("#")[0]
         if extract_asin(clean): return clean
-    # Cas CamelCamelCamel : lien direct dans summary/description
     if "camelcamelcamel.com/product/" in link.lower():
         m = re.search(r"camelcamelcamel\.com/product/([A-Z0-9]{10})", link, re.IGNORECASE)
         if m: return f"https://www.amazon.fr/dp/{m.group(1)}"
@@ -1409,7 +1409,7 @@ def extract_amazon_link(entry, scrape_fallback: bool = True, stats: dict | None 
         if amazon_url: return amazon_url
     if scrape_fallback and entry.get("link") and "dealabs.com" in entry["link"].lower():
         try:
-            r = fetch_url_smart(entry["link"], timeout=12)
+            r = fetch_url_smart(entry["link"], timeout=FETCH_TIMEOUT)
             if r.status_code == 200:
                 if "cloudflare" in r.text.lower()[:2000] and "challenge" in r.text.lower()[:2000]:
                     print(f"⚠️ Cloudflare bloqué sur {entry.get('link','')[:50]}", flush=True); return None
@@ -1442,7 +1442,7 @@ def extract_prices_from_text(text: str) -> tuple[str | None, str | None]:
 def scrape_amazon_prices(amazon_url: str) -> tuple[str | None, str | None]:
     if "amazon." not in amazon_url: return None, None
     try:
-        r = fetch_url_smart(amazon_url, timeout=12)
+        r = fetch_url_smart(amazon_url, timeout=FETCH_TIMEOUT)
         if r.status_code != 200: return None, None
         soup = BeautifulSoup(r.text, "lxml")
         old_price = None
@@ -1471,7 +1471,7 @@ def upgrade_amazon_image_url(url: str) -> str:
 
 def get_amazon_og_image(amazon_url: str, asin: str = "") -> str | None:
     try:
-        r = fetch_url_smart(amazon_url, timeout=12)
+        r = fetch_url_smart(amazon_url, timeout=FETCH_TIMEOUT)
         if r.status_code == 200:
             text = r.text
             dyn_match = re.search(r'data-a-dynamic-image="([^"]+)"', text)
@@ -1589,14 +1589,17 @@ def build_keyboard(deal: dict) -> InlineKeyboardMarkup:
 
 def parse_feed(url: str, stats: dict | None = None) -> list[dict]:
     feed = feedparser.parse(url)
+    is_camel = "camelcamelcamel" in url.lower()
+    max_items = MAX_ITEMS_CAMELCAMEL if is_camel else MAX_ITEMS_PER_FEED
+    entries = feed.entries[:max_items] if hasattr(feed, "entries") else []
     deals = []
-    for entry in feed.entries:
+    for entry in entries:
         if stats is not None: stats["total"] += 1
         merchant = get_merchant_from_entry(entry)
         if merchant and "amazon" not in merchant:
             if stats is not None: stats["no_amazon"] += 1
             continue
-        amazon_url = extract_amazon_link(entry, scrape_fallback=True, stats=stats)
+        amazon_url = extract_amazon_link(entry, scrape_fallback=(not is_camel), stats=stats)
         if not amazon_url:
             if stats is not None: stats["no_amazon"] += 1
             continue
@@ -1681,7 +1684,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ig_status = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v1.3.5</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v1.3.6</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"📸 Instagram : {ig_status}\n"
@@ -1698,7 +1701,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/test — test complet sur Telegram + Facebook + Instagram\n"
         "/cancel — vide la file d'attente\n\n"
         "🤖 <b>Auto</b> : urgents immédiats, standards 8-10/12-14/18-20h, max 5/jour, validité 4h\n"
-        "🎯 <b>v1.3.5</b> : CamelCamelCamel, curl_cffi, timeouts 30s, blacklist montres, hashtags sans doublon",
+        "⚡ <b>v1.3.6</b> : scan optimisé (25 items/flux, timeout 6s, thread séparé, anti-double-scan)",
         parse_mode=ParseMode.HTML)
 
 async def stats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1718,19 +1721,30 @@ async def cancel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     PENDING.clear()
     await update.message.reply_text("🗑️ File vidée.")
 
+async def _run_scan_async(stats: dict) -> list[dict]:
+    return await asyncio.to_thread(parse_all_feeds, stats)
+
 async def scan_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    global _scan_running
     if update.effective_user.id != OWNER_ID:
         await update.message.reply_text("⛔ Réservé au propriétaire."); return
-    await update.message.reply_text("🔎 Scan des flux en cours (mode forcé, envoi immédiat)...")
-    stats = {"total": 0, "no_amazon": 0, "already_seen": 0, "not_niche": 0}
-    deals = parse_all_feeds(stats)
-    diagnostic = f"📊 <b>Diagnostic scan</b>\n\n📥 Entrées RSS lues : {stats['total']}\n🔗 Sans lien Amazon : {stats['no_amazon']}\n👁️ Déjà vus : {stats['already_seen']}\n🚫 Hors niche : {stats['not_niche']}\n✅ Nouveaux deals niche : {len(deals)}"
-    if not deals:
-        await update.message.reply_text(f"Aucun nouveau deal dans la niche.\n\n{diagnostic}", parse_mode=ParseMode.HTML); return
-    sent = 0
-    for deal in deals[:15]:
-        await send_deal_to_moderation(context, deal, force=True); sent += 1
-    await update.message.reply_text(f"✅ {sent} deal(s) envoyé(s) en modération.\n\n{diagnostic}", parse_mode=ParseMode.HTML)
+    if _scan_running:
+        await update.message.reply_text("⏳ Un scan est déjà en cours, patiente quelques secondes...")
+        return
+    _scan_running = True
+    try:
+        await update.message.reply_text("🔎 Scan des flux en cours (mode forcé, envoi immédiat)...")
+        stats = {"total": 0, "no_amazon": 0, "already_seen": 0, "not_niche": 0}
+        deals = await _run_scan_async(stats)
+        diagnostic = f"📊 <b>Diagnostic scan</b>\n\n📥 Entrées RSS lues : {stats['total']}\n🔗 Sans lien Amazon : {stats['no_amazon']}\n👁️ Déjà vus : {stats['already_seen']}\n🚫 Hors niche : {stats['not_niche']}\n✅ Nouveaux deals niche : {len(deals)}"
+        if not deals:
+            await update.message.reply_text(f"Aucun nouveau deal dans la niche.\n\n{diagnostic}", parse_mode=ParseMode.HTML); return
+        sent = 0
+        for deal in deals[:15]:
+            await send_deal_to_moderation(context, deal, force=True); sent += 1
+        await update.message.reply_text(f"✅ {sent} deal(s) envoyé(s) en modération.\n\n{diagnostic}", parse_mode=ParseMode.HTML)
+    finally:
+        _scan_running = False
 
 async def test_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != OWNER_ID: return
@@ -1886,13 +1900,21 @@ async def on_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 # ---------- JOBS ----------
 async def auto_scan_job(context: ContextTypes.DEFAULT_TYPE):
+    global _scan_running
     print("⏰ AUTO-SCAN démarré", flush=True)
+    if _scan_running:
+        print("⏭️ Scan déjà en cours, on saute cet auto-scan", flush=True)
+        return
+    _scan_running = True
     try:
         if paris_now().hour == 8: await flush_night_deals(context)
-        deals = parse_all_feeds()
+        stats = {"total": 0, "no_amazon": 0, "already_seen": 0, "not_niche": 0}
+        deals = await _run_scan_async(stats)
         print(f"→ {len(deals)} deal(s) niche trouvé(s) sur {len(RSS_URLS)} flux", flush=True)
         for deal in deals[:10]: await send_deal_to_moderation(context, deal)
     except Exception as e: print(f"❌ auto-scan : {e}", flush=True)
+    finally:
+        _scan_running = False
 
 async def flush_night_deals(context: ContextTypes.DEFAULT_TYPE):
     conn = db_connect()
@@ -1931,14 +1953,15 @@ async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
     if s < QUOTA_MIN_STANDARD:
         remaining = QUOTA_MIN_STANDARD - s
         await context.bot.send_message(chat_id=MOD_GROUP_ID, text=f"⚠️ <b>Rappel</b>\n\nSeulement {s} deal(s) publié(s) aujourd'hui. Objectif : {QUOTA_MIN_STANDARD}. Il manque {remaining} deal(s).", parse_mode=ParseMode.HTML)
-        deals = parse_all_feeds()
+        deals = await _run_scan_async({"total": 0, "no_amazon": 0, "already_seen": 0, "not_niche": 0})
         for deal in deals[:3]: await send_deal_to_moderation(context, deal)
 
 # ---------- MAIN ----------
 def main():
     os.makedirs(DEAL_IMAGES_DIR, exist_ok=True)
     threading.Thread(target=run_health_server, daemon=True).start()
-    print(f"🤖 FlashDeal v1.3.5 en écoute... (curl_cffi: {'✅' if HAS_CURL_CFFI else '❌ fallback requests'})", flush=True)
+    print(f"🤖 FlashDeal v1.3.6 en écoute... (curl_cffi: {'✅' if HAS_CURL_CFFI else '❌ fallback requests'})", flush=True)
+    print(f"⚡ Optimisations : max {MAX_ITEMS_PER_FEED} items/flux, timeout {FETCH_TIMEOUT}s, scan thread séparé", flush=True)
     db_init()
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_ok = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
