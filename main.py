@@ -32,6 +32,13 @@ from telegram.ext import (
     ChatMemberHandler,
     ContextTypes,
 )
+from telegram.request import HTTPXRequest
+
+try:
+    from curl_cffi import requests as cffi_requests
+    HAS_CURL_CFFI = True
+except Exception:
+    HAS_CURL_CFFI = False
 
 warnings.filterwarnings("ignore", category=UserWarning, module="bs4")
 
@@ -63,7 +70,7 @@ BANNER_URL = "https://raw.githubusercontent.com/blackcroco/flashdeal-bot/main/Ba
 
 DEAL_IMAGES_DIR = "/tmp/deal_images"
 
-# 6 flux RSS valides (vérifiés le 19/12/2026)
+# 6 flux Dealabs valides + CamelCamelCamel FR (100% Amazon)
 RSS_URLS = [
     os.getenv("RSS_URL", "https://www.dealabs.com/rss/nouveaux"),
     "https://www.dealabs.com/rss/tendance",
@@ -71,6 +78,7 @@ RSS_URLS = [
     "https://www.dealabs.com/rss/groupe/hygiene-sante-cosmetiques",
     "https://www.dealabs.com/rss/groupe/electromenager",
     "https://www.dealabs.com/rss/groupe/decoration",
+    "https://fr.camelcamelcamel.com/top_drops/feed",
 ]
 
 NICHE_KEYWORDS = [
@@ -177,6 +185,7 @@ BLACKLIST_KEYWORDS = [
     "smartphone", "téléphone portable", "telephone portable", "iphone", "android",
     "écran pc", "ecran pc", "moniteur", "webcam", "imprimante", "scanner",
     "tapis de souris", "tapis souris", "mousepad", "mouse pad", "corsair mm",
+    "montre", "casio", "bracelet", "digitale", "chronographe", "g-shock", "watch",
 ]
 
 URGENT_KEYWORDS = [
@@ -275,7 +284,7 @@ def get_hashtags(title: str, category: str = "") -> str:
         if brand in title_lower:
             add_tag("#" + re.sub(r"[^a-z0-9]", "", brand))
             break
-    fillers = ["#dealdujour", "#bonsplans", "#amazonfrance", "#bonnesaffaires"]
+    fillers = ["#dealdujour", "#amazonfrance", "#bonnesaffaires", "#bonplan"]
     for filler in fillers:
         if len(tags) >= 5:
             break
@@ -962,7 +971,6 @@ class HealthHandler(BaseHTTPRequestHandler):
             self.end_headers()
             return
 
-        # v1.3.4 : la racine "/" sert aussi la page des deals (pour la validation Bing)
         if self.path in ("/", "/deals", "/deals/") or self.path.startswith("/deals?"):
             self._serve_deals_page()
             return
@@ -1317,6 +1325,15 @@ def run_health_server():
     server.serve_forever()
 
 # ---------- HELPERS AMAZON ----------
+def fetch_url_smart(url: str, timeout: int = 12):
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36", "Accept-Language": "fr-FR,fr;q=0.9,en;q=0.8"}
+    if HAS_CURL_CFFI:
+        try:
+            return cffi_requests.get(url, impersonate="chrome", timeout=timeout, headers=headers)
+        except Exception as e:
+            print(f"⚠️ curl_cffi échoué ({e}) → fallback requests", flush=True)
+    return requests.get(url, timeout=timeout, headers=headers)
+
 def add_affiliate_tag(url: str) -> str:
     if "amazon." not in url and "amzn." not in url: return url
     url = re.sub(r"([?&])tag=[^&]*", r"\1", url).rstrip("?&")
@@ -1376,6 +1393,10 @@ def extract_amazon_link(entry, scrape_fallback: bool = True, stats: dict | None 
     if "amazon." in link.lower() or "amzn." in link.lower():
         clean = link.split("?")[0].split("#")[0]
         if extract_asin(clean): return clean
+    # Cas CamelCamelCamel : lien direct dans summary/description
+    if "camelcamelcamel.com/product/" in link.lower():
+        m = re.search(r"camelcamelcamel\.com/product/([A-Z0-9]{10})", link, re.IGNORECASE)
+        if m: return f"https://www.amazon.fr/dp/{m.group(1)}"
     candidates = []
     if hasattr(entry, "content") and entry.content:
         for c in entry.content: candidates.append(c.get("value", "") or "")
@@ -1386,9 +1407,9 @@ def extract_amazon_link(entry, scrape_fallback: bool = True, stats: dict | None 
         if not content: continue
         amazon_url = extract_amazon_from_text(content)
         if amazon_url: return amazon_url
-    if scrape_fallback and entry.get("link"):
+    if scrape_fallback and entry.get("link") and "dealabs.com" in entry["link"].lower():
         try:
-            r = requests.get(entry["link"], timeout=12, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"})
+            r = fetch_url_smart(entry["link"], timeout=12)
             if r.status_code == 200:
                 if "cloudflare" in r.text.lower()[:2000] and "challenge" in r.text.lower()[:2000]:
                     print(f"⚠️ Cloudflare bloqué sur {entry.get('link','')[:50]}", flush=True); return None
@@ -1421,7 +1442,7 @@ def extract_prices_from_text(text: str) -> tuple[str | None, str | None]:
 def scrape_amazon_prices(amazon_url: str) -> tuple[str | None, str | None]:
     if "amazon." not in amazon_url: return None, None
     try:
-        r = requests.get(amazon_url, timeout=12, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36", "Accept-Language": "fr-FR,fr;q=0.9,en;q=0.8"})
+        r = fetch_url_smart(amazon_url, timeout=12)
         if r.status_code != 200: return None, None
         soup = BeautifulSoup(r.text, "lxml")
         old_price = None
@@ -1450,7 +1471,7 @@ def upgrade_amazon_image_url(url: str) -> str:
 
 def get_amazon_og_image(amazon_url: str, asin: str = "") -> str | None:
     try:
-        r = requests.get(amazon_url, timeout=12, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36", "Accept-Language": "fr-FR,fr;q=0.9,en;q=0.8"})
+        r = fetch_url_smart(amazon_url, timeout=12)
         if r.status_code == 200:
             text = r.text
             dyn_match = re.search(r'data-a-dynamic-image="([^"]+)"', text)
@@ -1660,7 +1681,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ig_status = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v1.3.4</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v1.3.5</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"📸 Instagram : {ig_status}\n"
@@ -1677,7 +1698,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/test — test complet sur Telegram + Facebook + Instagram\n"
         "/cancel — vide la file d'attente\n\n"
         "🤖 <b>Auto</b> : urgents immédiats, standards 8-10/12-14/18-20h, max 5/jour, validité 4h\n"
-        "🎯 <b>v1.3.4</b> : flux RSS valides, balise Bing, route racine / pour validation Bing",
+        "🎯 <b>v1.3.5</b> : CamelCamelCamel, curl_cffi, timeouts 30s, blacklist montres, hashtags sans doublon",
         parse_mode=ParseMode.HTML)
 
 async def stats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1917,7 +1938,7 @@ async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
 def main():
     os.makedirs(DEAL_IMAGES_DIR, exist_ok=True)
     threading.Thread(target=run_health_server, daemon=True).start()
-    print("🤖 FlashDeal v1.3.4 en écoute...", flush=True)
+    print(f"🤖 FlashDeal v1.3.5 en écoute... (curl_cffi: {'✅' if HAS_CURL_CFFI else '❌ fallback requests'})", flush=True)
     db_init()
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_ok = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
@@ -1926,7 +1947,8 @@ def main():
     print(f"📡 {len(RSS_URLS)} flux RSS configurés", flush=True)
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
-    app = ApplicationBuilder().token(TOKEN).build()
+    request = HTTPXRequest(read_timeout=30.0, write_timeout=30.0, connect_timeout=15.0)
+    app = ApplicationBuilder().token(TOKEN).request(request).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("help", help_cmd))
     app.add_handler(CommandHandler("stats", stats_cmd))
