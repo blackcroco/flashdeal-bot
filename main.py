@@ -175,6 +175,7 @@ BLACKLIST_KEYWORDS = [
     "razer blade", "framework laptop", "barrette ram", "ram ddr",
     "smartphone", "téléphone portable", "telephone portable", "iphone", "android",
     "écran pc", "ecran pc", "moniteur", "webcam", "imprimante", "scanner",
+    "tapis de souris", "tapis souris", "mousepad", "mouse pad", "corsair mm",
 ]
 
 URGENT_KEYWORDS = [
@@ -593,7 +594,7 @@ def build_keepa_url(asin: str, amazon_url: str = "") -> str:
     keepa_code = mapping.get(domain, "1")
     return f"https://keepa.com/#!product/{keepa_code}-{asin}"
 
-# ---------- IMAGE COMPOSITE v5.5 (maquette validée Option 1) ----------
+# ---------- IMAGE COMPOSITE v5.6 (sans badge Expire) ----------
 def _get_font(size: int, bold: bool = True):
     try:
         path = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
@@ -655,6 +656,7 @@ def create_deal_image(amazon_image_url: str, deal: dict, remaining_str: str = ""
         draw.rectangle([0, 0, W, 10], fill=(255, 107, 53))
         draw.rectangle([0, H - 10, W, H], fill=(255, 107, 53))
 
+        # Header sans badge "Expire à"
         try:
             lr = requests.get(LOGO_URL, timeout=8, headers={"User-Agent": "Mozilla/5.0"})
             if lr.status_code == 200:
@@ -670,16 +672,7 @@ def create_deal_image(amazon_image_url: str, deal: dict, remaining_str: str = ""
         draw.rounded_rectangle([150, 48, 150 + bw_badge, 108], radius=30, fill=(17, 17, 17))
         draw.text((172, 62), badge_text, font=f_badge, fill=(255, 255, 255))
 
-        expire_label = "Expire à --h--"
-        if deal.get("published_at") and isinstance(deal["published_at"], datetime):
-            exp_dt = deal["published_at"] + timedelta(hours=SITE_DEAL_TTL_HOURS)
-            expire_label = f"Expire à {exp_dt.strftime('%Hh%M')}"
-        f_exp = _get_font(26, bold=True)
-        exp_w = draw.textlength(expire_label, font=f_exp) + 44
-        exp_x = W - exp_w - 24
-        draw.rounded_rectangle([exp_x, 48, W - 24, 108], radius=30, fill=(255, 107, 53))
-        draw.text((exp_x + 22, 62), expire_label, font=f_exp, fill=(255, 255, 255))
-
+        # Bandeau rouge DEAL DU JOUR
         bandeau_y = 130
         bandeau_h = 96
         draw.rectangle([0, bandeau_y, W, bandeau_y + bandeau_h], fill=(220, 38, 38))
@@ -689,6 +682,7 @@ def create_deal_image(amazon_image_url: str, deal: dict, remaining_str: str = ""
         bt_w = draw.textlength(bandeau_text, font=f_bandeau)
         draw.text(((W - bt_w) // 2, bandeau_y + 12), bandeau_text, font=f_bandeau, fill=(255, 255, 255))
 
+        # Cercle blanc produit
         cx, cy = 540, 600
         circle_r = 360
         draw.ellipse([cx - circle_r - 4, cy - circle_r - 4, cx + circle_r + 4, cy + circle_r + 4], fill=(240, 240, 242))
@@ -698,6 +692,7 @@ def create_deal_image(amazon_image_url: str, deal: dict, remaining_str: str = ""
         py = cy - product.height // 2
         canvas.paste(product, (px, py), product)
 
+        # Badges catégorie + marque
         category = deal_category(deal)
         brand = extract_brand(deal.get("title", ""))
         f_small = _get_font(28, bold=True)
@@ -716,6 +711,7 @@ def create_deal_image(amazon_image_url: str, deal: dict, remaining_str: str = ""
             draw.text((bx + 28, by + 14), b, font=f_small, fill=(40, 40, 40))
             bx += bw2 + 20
 
+        # Titre bas gauche
         title_text = deal.get("title", "Deal Amazon")
         f_title = _get_font(42, bold=True)
         title_lines = _wrap_text(draw, title_text, f_title, 600, max_lines=2)
@@ -723,6 +719,7 @@ def create_deal_image(amazon_image_url: str, deal: dict, remaining_str: str = ""
         for i, line in enumerate(title_lines):
             draw.text((40, title_y + i * 54), line, font=f_title, fill=(29, 29, 31))
 
+        # Prix bas droite
         price = deal.get("price") or ""
         old_price = deal.get("old_price") or ""
         discount = deal.get("discount")
@@ -830,9 +827,9 @@ def build_social_caption(deal: dict, platform: str = "instagram") -> str:
         lines.append(f"👉 Voir l'offre Amazon : {deal['affiliate_url']}")
         lines.append("(Lien affilié Amazon)")
         lines.append("")
-        lines.append(f"🌐 Voir tous les deals : {SITE_URL}")
-        lines.append(f"📸 Insta : {INSTAGRAM_URL}")
-        lines.append(f"📢 Telegram : {TELEGRAM_URL}")
+        lines.append("🌐 Voir tous les deals : flashdeal-bot.onrender.com/deals")
+        lines.append("📸 Insta : instagram.com/flashdeal.officiel")
+        lines.append("📢 Telegram : t.me/FlashDealFr")
     elif platform == "instagram":
         lines.append("👉 Profitez de l'offre via le lien en bio !")
     else:
@@ -1068,7 +1065,7 @@ class HealthHandler(BaseHTTPRequestHandler):
 
                 img_tag = ""
                 if img:
-                    img_tag = f'<img src="{img}" alt="produit" loading="lazy" class="deal-img" onclick="openLightbox(this.src)">'
+                    img_tag = f'<img src="{img}" alt="produit" loading="lazy" class="deal-img" onclick="openLightbox(this.src)" onerror="this.style.display=\'none\'">'
                 buy_btn = f'<a href="{cart_direct}" target="_blank" rel="noopener" class="btn-buy">💳 Achat direct</a>' if cart_direct else ""
                 cart_btn = f'<a href="{cart_add}" target="_blank" rel="noopener" class="btn-cart">🛒 Ajouter au panier</a>' if cart_add else ""
                 keepa_btn = f'<a href="{keepa_url}" target="_blank" rel="noopener" class="btn-keepa">📊 Historique prix</a>' if keepa_url else ""
@@ -1205,8 +1202,8 @@ class HealthHandler(BaseHTTPRequestHandler):
             <select class="sort-select" id="sortSelect">
                 <option value="recent">Plus récent</option>
                 <option value="discount">Meilleure remise</option>
-                <option value="price-asc">Prix ↑</option>
-                <option value="price-desc">Prix ↓</option>
+                <option value="price-asc">Prix croissant</option>
+                <option value="price-desc">Prix décroissant</option>
             </select>
         </div>
         {bandeau_html}
@@ -1502,9 +1499,9 @@ def matches_niche(deal: dict) -> bool:
             price = float(deal["price"].replace(",", "."))
     except ValueError:
         price = 0.0
-    if discount < 20:
+    if discount < 10:
         return False
-    if discount < 25 and price <= 100:
+    if discount < 15 and price <= 100:
         return False
     if not deal.get("price"):
         return False
@@ -1662,7 +1659,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ig_status = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v1.3.2</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v1.3.3</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"📸 Instagram : {ig_status}\n"
@@ -1679,7 +1676,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/test — test complet sur Telegram + Facebook + Instagram\n"
         "/cancel — vide la file d'attente\n\n"
         "🤖 <b>Auto</b> : urgents immédiats, standards 8-10/12-14/18-20h, max 5/jour, validité 4h\n"
-        "🎯 <b>v1.3.2</b> : niche élargie + filtre qualité (remise ≥ 25% ou ≥ 20% si > 100€)",
+        "🎯 <b>v1.3.3</b> : filtre remise ≥ 15% (≥ 10% si > 100€), image sans badge Expire, liens FB nettoyés",
         parse_mode=ParseMode.HTML)
 
 async def stats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1919,7 +1916,7 @@ async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
 def main():
     os.makedirs(DEAL_IMAGES_DIR, exist_ok=True)
     threading.Thread(target=run_health_server, daemon=True).start()
-    print("🤖 FlashDeal v1.3.2 en écoute...", flush=True)
+    print("🤖 FlashDeal v1.3.3 en écoute...", flush=True)
     db_init()
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_ok = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
