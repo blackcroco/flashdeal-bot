@@ -1,7 +1,8 @@
 python-telegram-bot[job-queue]==22.4
 feedparser
 beautifulsoup4
+lxml
 psycopg2-binary
 Pillow==12.0.0
 requests
-lxml
+curl_cffi
