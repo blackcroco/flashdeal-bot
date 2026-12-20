@@ -107,6 +107,9 @@ RSS_URLS = [
     "https://www.dealabs.com/rss/groupe/electromenager",
     "https://www.dealabs.com/rss/groupe/decoration",
     "https://fr.camelcamelcamel.com/top_drops/feed",
+    "https://fr.camelcamelcamel.com/top_drops/feed?bn=luminaires-eclairage&d=1&i=7&s=relative&t=recent",
+    "https://fr.camelcamelcamel.com/top_drops/feed?bn=cuisine-maison&d=1&i=7&s=relative&t=recent",
+    "https://fr.camelcamelcamel.com/top_drops/feed?bn=parfum-beaute&d=1&i=7&s=relative&t=recent",
 ]
 
 NICHE_KEYWORDS = [
