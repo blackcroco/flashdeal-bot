@@ -8,6 +8,7 @@ import warnings
 import asyncio
 import threading
 import time
+import logging
 from datetime import datetime, timedelta, date
 from zoneinfo import ZoneInfo
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -16,6 +17,8 @@ from urllib.parse import quote, unquote
 import feedparser
 import requests
 import psycopg2
+import cloudinary
+import cloudinary.uploader
 from bs4 import BeautifulSoup
 from PIL import Image, ImageDraw, ImageFont
 from telegram import (
@@ -41,6 +44,7 @@ except Exception:
     HAS_CURL_CFFI = False
 
 warnings.filterwarnings("ignore", category=UserWarning, module="bs4")
+logger = logging.getLogger(__name__)
 
 PARIS_TZ = ZoneInfo("Europe/Paris")
 
@@ -60,6 +64,10 @@ FB_PAGE_ID      = os.getenv("FB_PAGE_ID", "")
 FB_PAGE_TOKEN   = os.getenv("FB_PAGE_TOKEN", "")
 FB_GRAPH_URL    = "https://graph.facebook.com/v21.0"
 
+CLOUDINARY_CLOUD_NAME = (os.getenv("CLOUDINARY_CLOUD_NAME") or "").strip()
+CLOUDINARY_API_KEY    = (os.getenv("CLOUDINARY_API_KEY") or "").strip()
+CLOUDINARY_API_SECRET = (os.getenv("CLOUDINARY_API_SECRET") or "").strip()
+
 SITE_URL      = "https://flashdeal-bot.onrender.com/deals"
 TELEGRAM_URL  = "https://t.me/FlashDealFr"
 FACEBOOK_URL  = "https://www.facebook.com/share/1CYYxkb98K/"
@@ -70,11 +78,26 @@ BANNER_URL = "https://raw.githubusercontent.com/blackcroco/flashdeal-bot/main/Ba
 
 DEAL_IMAGES_DIR = "/tmp/deal_images"
 
-# ---------- OPTIMISATIONS v1.3.6 ----------
+# ---------- OPTIMISATIONS v1.3.9 ----------
 MAX_ITEMS_PER_FEED = 25
 MAX_ITEMS_CAMELCAMEL = 20
 FETCH_TIMEOUT = 6
 _scan_running = False
+_cloudinary_ready = False
+
+def init_cloudinary() -> bool:
+    global _cloudinary_ready
+    if not (CLOUDINARY_CLOUD_NAME and CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET):
+        _cloudinary_ready = False
+        return False
+    cloudinary.config(
+        cloud_name=CLOUDINARY_CLOUD_NAME,
+        api_key=CLOUDINARY_API_KEY,
+        api_secret=CLOUDINARY_API_SECRET,
+        secure=True,
+    )
+    _cloudinary_ready = True
+    return True
 
 RSS_URLS = [
     os.getenv("RSS_URL", "https://www.dealabs.com/rss/nouveaux"),
@@ -324,20 +347,6 @@ def humanize_age(dt) -> str:
         return f"il y a {seconds // 86400}j"
     except Exception: return ""
 
-def time_remaining(published_at) -> str:
-    if not published_at: return ""
-    try:
-        now = paris_now().replace(tzinfo=None)
-        expire_at = published_at + timedelta(hours=VALIDITY_HOURS)
-        delta = expire_at - now
-        seconds = int(delta.total_seconds())
-        if seconds <= 0: return "Expiré"
-        if seconds < 3600: return f"Expire dans {seconds // 60} min"
-        h = seconds // 3600
-        m = (seconds % 3600) // 60
-        return f"Expire dans {h}h" if m == 0 else f"Expire dans {h}h{m:02d}"
-    except Exception: return ""
-
 def deal_score(deal: dict) -> tuple[str, str]:
     d = deal.get("discount")
     if d and d >= 50: return ("🚨", "VENTE FLASH")
@@ -368,7 +377,7 @@ def extract_brand(title: str) -> str:
     return ""
 
 def _safe_deal_filename(deal_id: str) -> str:
-    h = base64.urlsafe_b64encode(deal_id.encode("utf-8")).decode("ascii").rstrip("=")
+    h = base64.urlsafe_bencode(deal_id.encode("utf-8")).decode("ascii").rstrip("=") if hasattr(base64, "urlsafe_bencode") else base64.urlsafe_b64encode(deal_id.encode("utf-8")).decode("ascii").rstrip("=")
     return h[:64].replace("/", "_").replace("+", "-")
 
 def _cleanup_old_images():
@@ -609,12 +618,6 @@ def _get_font(size: int, bold: bool = True):
         except Exception:
             return ImageFont.load_default()
 
-def _truncate_text(draw, text, font, max_width):
-    if draw.textlength(text, font=font) <= max_width: return text
-    while len(text) > 3 and draw.textlength(text + "…", font=font) > max_width:
-        text = text[:-1]
-    return text + "…"
-
 def _wrap_text(draw, text, font, max_width, max_lines=2):
     words = (text or "").split()
     lines = []
@@ -793,6 +796,23 @@ def create_deal_image(amazon_image_url: str, deal: dict, remaining_str: str = ""
         return None
 
 def save_deal_image_to_disk(deal_id: str, img_bytes: bytes) -> str | None:
+    if init_cloudinary():
+        try:
+            public_id = _safe_deal_filename(deal_id)
+            res = cloudinary.uploader.upload(
+                io.BytesIO(img_bytes),
+                folder="flashdeal/deals",
+                public_id=public_id,
+                overwrite=True,
+                resource_type="image",
+            )
+            secure_url = res.get("secure_url")
+            if secure_url:
+                print(f"☁️ Cloudinary OK : {secure_url}", flush=True)
+                return secure_url
+        except Exception as e:
+            print(f"⚠️ Upload Cloudinary échoué ({e}) → repli local", flush=True)
+
     try:
         os.makedirs(DEAL_IMAGES_DIR, exist_ok=True)
         fname = _safe_deal_filename(deal_id) + ".png"
@@ -1118,23 +1138,10 @@ class HealthHandler(BaseHTTPRequestHandler):
     .brand {{ flex: 1; min-width: 0; }}
     .title {{ font-size: 1.4em; font-weight: 700; color: #1d1d1f; line-height: 1.2; white-space: nowrap; }}
     .title .bolt {{ color: #ff6b35; }}
-    .bolt-left {{
-        display: inline-block;
-        animation: flashLeft 1.5s ease-in-out infinite;
-    }}
-    .bolt-right {{
-        display: inline-block;
-        animation: flashRight 1.5s ease-in-out infinite;
-        animation-delay: 0.75s;
-    }}
-    @keyframes flashLeft {{
-        0%, 40%, 100% {{ opacity: 1; }}
-        50%, 90% {{ opacity: 0.25; }}
-    }}
-    @keyframes flashRight {{
-        0%, 40%, 100% {{ opacity: 1; }}
-        50%, 90% {{ opacity: 0.25; }}
-    }}
+    .bolt-left {{ display: inline-block; animation: flashLeft 1.5s ease-in-out infinite; }}
+    .bolt-right {{ display: inline-block; animation: flashRight 1.5s ease-in-out infinite; animation-delay: 0.75s; }}
+    @keyframes flashLeft {{ 0%, 40%, 100% {{ opacity: 1; }} 50%, 90% {{ opacity: 0.25; }} }}
+    @keyframes flashRight {{ 0%, 40%, 100% {{ opacity: 1; }} 50%, 90% {{ opacity: 0.25; }} }}
     .niches {{ margin-top: 2px; font-size: 12px; line-height: 1.3; color: #6e6e73; }}
     .tagline {{ margin-top: 2px; font-size: 11px; font-style: italic; line-height: 1.3; color: #9a9aa0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
     .pill {{ flex-shrink: 0; background: #f5f5f7; color: #555; border-radius: 20px; padding: 6px 12px; font-size: 12px; white-space: nowrap; cursor: pointer; border: none; }}
@@ -1193,16 +1200,9 @@ class HealthHandler(BaseHTTPRequestHandler):
     .lightbox.open {{ display: flex; }}
     .lightbox img {{ max-width: 100%; max-height: 90vh; border-radius: 8px; }}
     .lightbox-close {{ position: absolute; top: 20px; right: 20px; background: rgba(255,255,255,0.15); color: white; border: none; width: 40px; height: 40px; border-radius: 50%; font-size: 22px; cursor: pointer; }}
-    @media (min-width: 640px) {{
-        .btn-row {{ grid-template-columns: repeat(4, 1fr); }}
-    }}
-    @media (max-width: 340px) {{
-        .tagline {{ display: none; }}
-    }}
-    @media (max-width: 360px) {{
-        .pill {{ padding: 6px 10px; font-size: 11px; }}
-        .title {{ font-size: 1.25em; }}
-    }}
+    @media (min-width: 640px) {{ .btn-row {{ grid-template-columns: repeat(4, 1fr); }} }}
+    @media (max-width: 340px) {{ .tagline {{ display: none; }} }}
+    @media (max-width: 360px) {{ .pill {{ padding: 6px 10px; font-size: 11px; }} .title {{ font-size: 1.25em; }} }}
 </style>
 </head>
 <body>
@@ -1233,28 +1233,17 @@ class HealthHandler(BaseHTTPRequestHandler):
     <footer>
         <p class="join-title">Rejoignez-nous</p>
         <div class="social-links">
-            <a href="{TELEGRAM_URL}" target="_blank" rel="noopener">
-                <svg viewBox="0 0 24 24" fill="#26A5E4"><path d="M12 0C5.373 0 0 5.373 0 12s5.373 12 12 12 12-5.373 12-12S18.627 0 12 0zm5.562 8.161c-.18 1.897-.962 6.502-1.359 8.627-.168.9-.5 1.201-.82 1.23-.697.064-1.226-.461-1.901-.903-1.056-.692-1.653-1.123-2.678-1.799-1.185-.781-.417-1.21.258-1.911.177-.184 3.247-2.977 3.307-3.23.007-.032.014-.15-.056-.212s-.174-.041-.249-.024c-.106.024-1.793 1.139-5.062 3.345-.479.329-.913.489-1.302.481-.428-.009-1.252-.242-1.865-.442-.75-.245-1.347-.375-1.296-.79.027-.216.325-.437.893-.663 3.498-1.524 5.831-2.529 6.998-3.014 3.332-1.386 4.025-1.627 4.476-1.635.099-.002.321.023.465.141.121.099.155.232.171.325.016.094.035.308.02.475z"/></svg>
-                Telegram
-            </a>
-            <a href="{FACEBOOK_URL}" target="_blank" rel="noopener">
-                <svg viewBox="0 0 24 24" fill="#1877F2"><path d="M24 12.073c0-6.627-5.373-12-12-12s-12 5.373-12 12c0 5.99 4.388 10.954 10.125 11.854v-8.385H7.078v-3.47h3.047V9.43c0-3.007 1.792-4.669 4.533-4.669 1.312 0 2.686.235 2.686.235v2.953H15.83c-1.491 0-1.956.925-1.956 1.874v2.25h3.328l-.532 3.47h-2.796v8.385C19.612 23.027 24 18.062 24 12.073z"/></svg>
-                Facebook
-            </a>
-            <a href="{INSTAGRAM_URL}" target="_blank" rel="noopener">
-                <svg viewBox="0 0 24 24"><defs><linearGradient id="iggrad" x1="0%" y1="100%" x2="100%" y2="0%"><stop offset="0%" stop-color="#F77737"/><stop offset="50%" stop-color="#E1306C"/><stop offset="100%" stop-color="#C13584"/></linearGradient></defs><path fill="url(#iggrad)" d="M12 2.163c3.204 0 3.584.012 4.85.07 3.252.148 4.771 1.691 4.919 4.919.058 1.265.069 1.645.069 4.849 0 3.205-.012 3.584-.069 4.849-.149 3.225-1.664 4.771-4.919 4.919-1.266.058-1.644.07-4.85.07-3.204 0-3.584-.012-4.849-.07-3.26-.149-4.771-1.699-4.919-4.92-.058-1.265-.07-1.644-.07-4.849 0-3.204.013-3.583.07-4.849.149-3.227 1.664-4.771 4.919-4.919 1.266-.057 1.645-.069 4.849-.069zM12 0C8.741 0 8.333.014 7.053.072 2.695.272.273 2.69.073 7.052.014 8.333 0 8.741 0 12c0 3.259.014 3.668.072 4.948.2 4.358 2.618 6.78 6.98 6.98C8.333 23.986 8.741 24 12 24c3.259 0 3.668-.014 4.948-.072 4.354-.2 6.782-2.618 6.979-6.98.059-1.28.073-1.689.073-4.948 0-3.259-.014-3.667-.072-4.947-.196-4.354-2.617-6.78-6.979-6.98C15.668.014 15.259 0 12 0zm0 5.838a6.162 6.162 0 100 12.324 6.162 6.162 0 000-12.324zM12 16a4 4 0 110-8 4 4 0 010 8zm6.406-11.845a1.44 1.44 0 100 2.881 1.44 1.44 0 000-2.881z"/></svg>
-                Instagram
-            </a>
+            <a href="{TELEGRAM_URL}" target="_blank" rel="noopener">Telegram</a>
+            <a href="{FACEBOOK_URL}" target="_blank" rel="noopener">Facebook</a>
+            <a href="{INSTAGRAM_URL}" target="_blank" rel="noopener">Instagram</a>
         </div>
         <p style="color:#aaa; font-size:0.8em; margin:10px 0;">Deals des dernières 24h uniquement</p>
         <p class="disclaimer">En tant que Partenaire Amazon, nous percevons une commission sur les achats éligibles.</p>
     </footer>
-
     <div class="lightbox" id="lightbox" onclick="closeLightbox(event)">
         <button class="lightbox-close" onclick="closeLightbox(event, true)">×</button>
         <img id="lightboxImg" src="" alt="">
     </div>
-
     <script>
         let currentCat = 'all';
         function applyFilters() {{
@@ -1274,7 +1263,6 @@ class HealthHandler(BaseHTTPRequestHandler):
             }});
         }});
         document.getElementById('searchInput').addEventListener('input', applyFilters);
-
         document.getElementById('sortSelect').addEventListener('change', (e) => {{
             const mode = e.target.value;
             const list = document.getElementById('dealsList');
@@ -1290,7 +1278,6 @@ class HealthHandler(BaseHTTPRequestHandler):
             }});
             cards.forEach(c => list.appendChild(c));
         }});
-
         function openLightbox(src) {{
             document.getElementById('lightboxImg').src = src;
             document.getElementById('lightbox').classList.add('open');
@@ -1301,7 +1288,6 @@ class HealthHandler(BaseHTTPRequestHandler):
                 document.getElementById('lightboxImg').src = '';
             }}
         }}
-
         function updateCountdowns() {{
             const now = Date.now();
             document.querySelectorAll('.countdown').forEach(el => {{
@@ -1693,10 +1679,12 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     s, u = db_get_today_stats()
     ig_status = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
+    cld_status = "✅" if _cloudinary_ready else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v1.3.8</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v1.3.9</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
+        f"☁️ Cloudinary : {cld_status}\n"
         f"📸 Instagram : {ig_status}\n"
         f"📘 Facebook : {fb_status}\n"
         f"📡 Sources : {len(RSS_URLS)} flux\n\n"
@@ -1711,7 +1699,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/test — test complet sur Telegram + Facebook + Instagram\n"
         "/cancel — vide la file d'attente\n\n"
         "🤖 <b>Auto</b> : urgents immédiats, standards 8-10/12-14/18-20h, max 5/jour, validité 4h\n"
-        "⚡ <b>v1.3.8</b> : éclairs ⚡ clignotants alternés sur le header",
+        "☁️ <b>v1.3.9</b> : images persistantes Cloudinary + error_handler PTB",
         parse_mode=ParseMode.HTML)
 
 async def stats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1966,11 +1954,20 @@ async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
         deals = await _run_scan_async({"total": 0, "no_amazon": 0, "already_seen": 0, "not_niche": 0})
         for deal in deals[:3]: await send_deal_to_moderation(context, deal)
 
+async def telegram_error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
+    err = context.error
+    if err and "Conflict" in str(err):
+        print(f"⚠️ Conflit Telegram getUpdates (doublon actif) : {err}", flush=True)
+        return
+    logger.exception("Erreur PTB non gérée (update=%s) : %s", update, err)
+
 # ---------- MAIN ----------
 def main():
     os.makedirs(DEAL_IMAGES_DIR, exist_ok=True)
     threading.Thread(target=run_health_server, daemon=True).start()
-    print(f"🤖 FlashDeal v1.3.8 en écoute... (curl_cffi: {'✅' if HAS_CURL_CFFI else '❌ fallback requests'})", flush=True)
+    cld_ok = init_cloudinary()
+    print(f"🤖 FlashDeal v1.3.9 en écoute... (curl_cffi: {'✅' if HAS_CURL_CFFI else '❌ fallback requests'})", flush=True)
+    print(f"☁️ Cloudinary : {'✅ ' + CLOUDINARY_CLOUD_NAME if cld_ok else '❌ non configuré (repli /tmp)'}", flush=True)
     print(f"⚡ Optimisations : max {MAX_ITEMS_PER_FEED} items/flux, timeout {FETCH_TIMEOUT}s, scan thread séparé", flush=True)
     db_init()
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
@@ -1990,6 +1987,7 @@ def main():
     app.add_handler(CommandHandler("cancel", cancel_cmd))
     app.add_handler(CallbackQueryHandler(on_callback))
     app.add_handler(ChatMemberHandler(on_chat_member, ChatMemberHandler.CHAT_MEMBER))
+    app.add_error_handler(telegram_error_handler)
     if app.job_queue:
         app.job_queue.run_repeating(auto_scan_job, interval=SCAN_INTERVAL, first=10)
         app.job_queue.run_repeating(expire_job, interval=900, first=60)
