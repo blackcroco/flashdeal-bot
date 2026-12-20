@@ -539,8 +539,7 @@ def db_record_click(deal_id: str, button_type: str):
         with conn.cursor() as cur:
             cur.execute("INSERT INTO click_stats (deal_id, button_type) VALUES (%s, %s)", (deal_id, button_type))
         conn.commit()
-    except Exception as e:
-        print(f"⚠️ db_record_click : {e}", flush=True)
+    except Exception as e: print(f"⚠️ db_record_click : {e}", flush=True)
     finally: conn.close()
 
 def db_get_click_stats() -> list[dict]:
@@ -562,8 +561,7 @@ def db_get_click_stats() -> list[dict]:
             """)
             rows = cur.fetchall()
             return [{"deal_id": r[0], "title": r[1], "voir": r[2], "achat": r[3], "panier": r[4], "historique": r[5]} for r in rows]
-    except Exception as e:
-        print(f"⚠️ db_get_click_stats : {e}", flush=True); return []
+    except Exception as e: print(f"⚠️ db_get_click_stats : {e}", flush=True); return []
     finally: conn.close()
 
 def db_get_url_for_click(deal_id: str, button_type: str) -> str | None:
@@ -575,17 +573,12 @@ def db_get_url_for_click(deal_id: str, button_type: str) -> str | None:
             row = cur.fetchone()
             if not row: return None
             affiliate_url, amazon_url, asin = row
-            if button_type == "voir":
-                return affiliate_url
-            if button_type == "achat":
-                return build_cart_url(asin or "", amazon_url or "", ref="flashdeal_direct")
-            if button_type == "panier":
-                return build_cart_url(asin or "", amazon_url or "", ref="flashdeal_cart")
-            if button_type == "historique":
-                return build_keepa_url(asin or "", amazon_url or "")
+            if button_type == "voir": return affiliate_url
+            if button_type == "achat": return build_cart_url(asin or "", amazon_url or "", ref="flashdeal_direct")
+            if button_type == "panier": return build_cart_url(asin or "", amazon_url or "", ref="flashdeal_cart")
+            if button_type == "historique": return build_keepa_url(asin or "", amazon_url or "")
             return affiliate_url
-    except Exception:
-        return None
+    except Exception: return None
     finally: conn.close()
 
 # ---------- HELPERS PANIER & KEEPA ----------
@@ -1125,6 +1118,23 @@ class HealthHandler(BaseHTTPRequestHandler):
     .brand {{ flex: 1; min-width: 0; }}
     .title {{ font-size: 1.4em; font-weight: 700; color: #1d1d1f; line-height: 1.2; white-space: nowrap; }}
     .title .bolt {{ color: #ff6b35; }}
+    .bolt-left {{
+        display: inline-block;
+        animation: flashLeft 1.5s ease-in-out infinite;
+    }}
+    .bolt-right {{
+        display: inline-block;
+        animation: flashRight 1.5s ease-in-out infinite;
+        animation-delay: 0.75s;
+    }}
+    @keyframes flashLeft {{
+        0%, 40%, 100% {{ opacity: 1; }}
+        50%, 90% {{ opacity: 0.25; }}
+    }}
+    @keyframes flashRight {{
+        0%, 40%, 100% {{ opacity: 1; }}
+        50%, 90% {{ opacity: 0.25; }}
+    }}
     .niches {{ margin-top: 2px; font-size: 12px; line-height: 1.3; color: #6e6e73; }}
     .tagline {{ margin-top: 2px; font-size: 11px; font-style: italic; line-height: 1.3; color: #9a9aa0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
     .pill {{ flex-shrink: 0; background: #f5f5f7; color: #555; border-radius: 20px; padding: 6px 12px; font-size: 12px; white-space: nowrap; cursor: pointer; border: none; }}
@@ -1200,7 +1210,7 @@ class HealthHandler(BaseHTTPRequestHandler):
     <header class="header">
         <img class="logo" src="{LOGO_URL}" alt="FlashDeal">
         <div class="brand">
-            <div class="title"><span class="bolt">⚡</span> FlashDeal <span class="bolt">⚡</span></div>
+            <div class="title"><span class="bolt bolt-left">⚡</span> FlashDeal <span class="bolt bolt-right">⚡</span></div>
             <div class="niches">Maison • Cuisine • Beauté • Déco</div>
             <div class="tagline">Bons plans vérifiés chaque jour</div>
         </div>
@@ -1684,7 +1694,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ig_status = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v1.3.6</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v1.3.8</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"📸 Instagram : {ig_status}\n"
@@ -1701,7 +1711,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/test — test complet sur Telegram + Facebook + Instagram\n"
         "/cancel — vide la file d'attente\n\n"
         "🤖 <b>Auto</b> : urgents immédiats, standards 8-10/12-14/18-20h, max 5/jour, validité 4h\n"
-        "⚡ <b>v1.3.6</b> : scan optimisé (25 items/flux, timeout 6s, thread séparé, anti-double-scan)",
+        "⚡ <b>v1.3.8</b> : éclairs ⚡ clignotants alternés sur le header",
         parse_mode=ParseMode.HTML)
 
 async def stats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1960,7 +1970,7 @@ async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
 def main():
     os.makedirs(DEAL_IMAGES_DIR, exist_ok=True)
     threading.Thread(target=run_health_server, daemon=True).start()
-    print(f"🤖 FlashDeal v1.3.6 en écoute... (curl_cffi: {'✅' if HAS_CURL_CFFI else '❌ fallback requests'})", flush=True)
+    print(f"🤖 FlashDeal v1.3.8 en écoute... (curl_cffi: {'✅' if HAS_CURL_CFFI else '❌ fallback requests'})", flush=True)
     print(f"⚡ Optimisations : max {MAX_ITEMS_PER_FEED} items/flux, timeout {FETCH_TIMEOUT}s, scan thread séparé", flush=True)
     db_init()
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
