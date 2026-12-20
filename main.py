@@ -9,7 +9,7 @@ import asyncio
 import threading
 import time
 import logging
-from datetime import datetime, timedelta, date
+from datetime import datetime, timedelta, date, time as dtime
 from zoneinfo import ZoneInfo
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import quote, unquote, urlparse, parse_qs
@@ -83,7 +83,7 @@ BANNER_URL = "https://raw.githubusercontent.com/blackcroco/flashdeal-bot/main/Ba
 
 DEAL_IMAGES_DIR = "/tmp/deal_images"
 
-# ---------- OPTIMISATIONS v1.4.1-webhook ----------
+# ---------- OPTIMISATIONS v1.4.2-webhook ----------
 MAX_ITEMS_PER_FEED = 25
 MAX_ITEMS_CAMELCAMEL = 20
 FETCH_TIMEOUT = 6
@@ -307,8 +307,8 @@ def new_scan_stats() -> dict:
             "blacklisted": 0,
             "no_niche_kw": 0,
             "no_price": 0,
+            "missing_old_price": 0,
             "discount_lt_10": 0,
-            "discount_10_14_low_price": 0,
         },
     }
 
@@ -1547,6 +1547,76 @@ def extract_prices_from_text(text: str) -> tuple[str | None, str | None]:
     if len(prices) == 1: return None, prices[0]
     return None, None
 
+def extract_old_price_dealabs(desc_html: str, title: str, price_actuel: str | None) -> str | None:
+    """Extrait le prix barré depuis le HTML d'une entrée Dealabs (patterns texte FR)."""
+    if not desc_html:
+        return None
+    text = re.sub(r"<[^>]+>", " ", html.unescape(desc_html))
+    text = re.sub(r"\s+", " ", text)
+
+    # Pattern 1 : "Prix habituel : 199,99 €" / "Prix original : 349,00 €"
+    m = re.search(r"Prix\s+(?:habituel|original|de\s+référence|barré)\s*[:\s]\s*(\d+(?:[.,]\d{2})?)\s*€", text, re.IGNORECASE)
+    if m:
+        return m.group(1).replace(".", ",")
+
+    # Pattern 2 : "au lieu de 199,99 €" / "avant 199,99 €"
+    m = re.search(r"(?:au lieu de|avant|initialement|normalement)\s*(\d+(?:[.,]\d{2})?)\s*€", text, re.IGNORECASE)
+    if m:
+        return m.group(1).replace(".", ",")
+
+    # Pattern 3 : "économisez 110 €" → calculer old_price
+    m = re.search(r"(?:économisez|economisez|vous\s+économisez)\s*(\d+(?:[.,]\d{2})?)\s*€", text, re.IGNORECASE)
+    if m and price_actuel:
+        try:
+            econ = float(m.group(1).replace(",", "."))
+            new_p = float(price_actuel.replace(",", "."))
+            old_val = new_p + econ
+            return f"{old_val:.2f}".replace(".", ",")
+        except ValueError:
+            pass
+
+    # Pattern 4 : "soit -50 %" → calculer old_price depuis remise %
+    m = re.search(r"soit\s+-\s*(\d{1,2})\s*%", text, re.IGNORECASE)
+    if not m:
+        m = re.search(r"[(\s]-(\d{1,2})\s*%", text)
+    if m and price_actuel:
+        try:
+            pct = int(m.group(1))
+            if 0 < pct < 100:
+                new_p = float(price_actuel.replace(",", "."))
+                old_val = new_p / (1 - pct / 100)
+                return f"{old_val:.2f}".replace(".", ",")
+        except (ValueError, ZeroDivisionError):
+            pass
+
+    return None
+
+def extract_prices_camelcamel(title: str) -> tuple[str | None, str | None, int | None]:
+    """Extrait (old_price, new_price, discount_pct) depuis un titre CamelCamelCamel.
+    Formats : 'Product - down 19.80% ($10.49) to $42.50 from $52.99'
+              'Product - down 19.80% ($10.49) to $42.50'
+    """
+    if not title:
+        return None, None, None
+    m = re.search(
+        r"down\s+(\d+(?:\.\d+)?)%.*?to\s+[\$€]?\s*(\d+(?:[.,]\d+)?)\s+from\s+[\$€]?\s*(\d+(?:[.,]\d+)?)",
+        title, re.IGNORECASE
+    )
+    if m:
+        disc = int(float(m.group(1)))
+        new_p = m.group(2).replace(".", ",")
+        old_p = m.group(3).replace(".", ",")
+        return old_p, new_p, disc
+    m = re.search(
+        r"down\s+(\d+(?:\.\d+)?)%.*?to\s+[\$€]?\s*(\d+(?:[.,]\d+)?)",
+        title, re.IGNORECASE
+    )
+    if m:
+        disc = int(float(m.group(1)))
+        new_p = m.group(2).replace(".", ",")
+        return None, new_p, disc
+    return None, None, None
+
 def scrape_amazon_prices(amazon_url: str) -> tuple[str | None, str | None]:
     if "amazon." not in amazon_url: return None, None
     try:
@@ -1629,17 +1699,13 @@ def matches_niche(deal: dict, stats: dict | None = None) -> bool:
     if not deal.get("price"):
         if reasons is not None: reasons["no_price"] += 1
         return False
+    # Distingue "old_price manquant" de "vraie remise < 10 %"
+    if not deal.get("old_price") or deal.get("discount") is None:
+        if reasons is not None: reasons["missing_old_price"] += 1
+        return False
     discount = deal.get("discount") or 0
-    price = 0.0
-    try:
-        price = float(deal["price"].replace(",", "."))
-    except ValueError:
-        price = 0.0
     if discount < 10:
         if reasons is not None: reasons["discount_lt_10"] += 1
-        return False
-    if discount < 15 and price < 50:
-        if reasons is not None: reasons["discount_10_14_low_price"] += 1
         return False
     return True
 
@@ -1650,7 +1716,8 @@ def format_reject_reasons(stats: dict) -> str:
     return (
         f"🧩 Détail rejets : blacklist={rr.get('blacklisted', 0)}, "
         f"no_kw={rr.get('no_niche_kw', 0)}, no_price={rr.get('no_price', 0)}, "
-        f"disc<10={rr.get('discount_lt_10', 0)}, disc10-14<50€={rr.get('discount_10_14_low_price', 0)}"
+        f"disc<10={rr.get('discount_lt_10', 0)}, "
+        f"old_price_manquant={rr.get('missing_old_price', 0)}"
     )
 
 def is_urgent(deal: dict) -> bool:
@@ -1714,6 +1781,7 @@ def build_keyboard(deal: dict) -> InlineKeyboardMarkup:
 def parse_feed(url: str, stats: dict | None = None) -> list[dict]:
     feed = feedparser.parse(url)
     is_camel = "camelcamelcamel" in url.lower()
+    is_dealabs = "dealabs.com" in url.lower()
     max_items = MAX_ITEMS_CAMELCAMEL if is_camel else MAX_ITEMS_PER_FEED
     entries = feed.entries[:max_items] if hasattr(feed, "entries") else []
     deals = []
@@ -1736,28 +1804,88 @@ def parse_feed(url: str, stats: dict | None = None) -> list[dict]:
             if stats is not None: stats["already_seen"] += 1
             continue
         summary = entry.get("summary", "") or ""
+        description = entry.get("description", "") or ""
         summary_text = re.sub(r"<[^>]+>", " ", html.unescape(summary))
-        old_p, new_p = extract_prices_from_text(f"{entry.get('title','')} {summary_text}")
+        title = entry.get("title", "Deal Amazon")
+        old_p = None
+        new_p = None
+        discount_pct = None
+
+        # ---- ACTION 2 : CamelCamelCamel → parser le titre ----
+        if is_camel:
+            cc_old, cc_new, cc_disc = extract_prices_camelcamel(title)
+            if cc_old: old_p = cc_old
+            if cc_new: new_p = cc_new
+            if cc_disc is not None: discount_pct = cc_disc
+
+        # ---- Fallback extract_prices_from_text ----
+        if not old_p or not new_p:
+            fp_old, fp_new = extract_prices_from_text(f"{title} {summary_text}")
+            if fp_old and not old_p: old_p = fp_old
+            if fp_new and not new_p: new_p = fp_new
+
+        # ---- pepper_merchant (prix actuel + éventuel old_price) ----
         try:
             merchants = entry.get("pepper_merchant")
             m0 = merchants[0] if isinstance(merchants, list) and merchants else (merchants if isinstance(merchants, dict) else None)
-            if m0 and m0.get("price"):
-                p = m0["price"].replace("€", "").replace(",", ".").strip()
-                if p: new_p = p.replace(".", ",")
+            if m0:
+                if m0.get("price"):
+                    p = m0["price"].replace("€", "").replace(",", ".").strip()
+                    if p: new_p = p.replace(".", ",")
+                for key in ("old_price", "price_before", "previous_price", "list_price", "was_price"):
+                    if m0.get(key) and not old_p:
+                        op = str(m0[key]).replace("€", "").replace(",", ".").strip()
+                        if op:
+                            old_p = op.replace(".", ",")
+                            break
+                if not old_p and m0.get("discount") and new_p:
+                    try:
+                        disc_pct_raw = int(float(str(m0["discount"]).replace("%", "").strip()))
+                        if 0 < disc_pct_raw < 100:
+                            n = float(new_p.replace(",", "."))
+                            o = n / (1 - disc_pct_raw / 100)
+                            old_p = f"{o:.2f}".replace(".", ",")
+                    except (ValueError, ZeroDivisionError):
+                        pass
         except Exception: pass
-        if not old_p:
+
+        # ---- ACTION 1 : Dealabs → lire le prix barré dans le HTML ----
+        if is_dealabs and not old_p:
+            desc_html = description or summary
+            dealabs_old = extract_old_price_dealabs(desc_html, title, new_p)
+            if dealabs_old:
+                old_p = dealabs_old
+
+        # ---- Fallback Amazon scrape si toujours pas d'old_price ----
+        if not old_p and not is_camel:
             old_amz, new_amz = scrape_amazon_prices(amazon_url)
             if old_amz: old_p = old_amz
             if new_amz and not new_p: new_p = new_amz
-        discount = None
-        if old_p and new_p:
+
+        # ---- Calcul de la remise ----
+        discount = discount_pct
+        if discount is None and old_p and new_p:
             try:
                 o = float(old_p.replace(",", "."))
                 n = float(new_p.replace(",", "."))
-                if o > n: discount = round((1 - n / o) * 100)
+                if o > n and o > 0:
+                    discount = round((1 - n / o) * 100)
             except ValueError: pass
+
         image_url = get_amazon_og_image(amazon_url, asin=asin) or get_entry_image(entry)
-        deal = {"id": deal_id, "title": entry.get("title", "Deal Amazon"), "old_price": old_p, "price": new_p, "discount": discount, "affiliate_url": clean_url, "amazon_url": amazon_url, "asin": asin, "source_link": entry.get("link", ""), "summary_text": summary_text[:300], "image_url": image_url or ""}
+        deal = {
+            "id": deal_id,
+            "title": title,
+            "old_price": old_p,
+            "price": new_p,
+            "discount": discount,
+            "affiliate_url": clean_url,
+            "amazon_url": amazon_url,
+            "asin": asin,
+            "source_link": entry.get("link", ""),
+            "summary_text": summary_text[:300],
+            "image_url": image_url or "",
+        }
         if matches_niche(deal, stats): deals.append(deal)
         else:
             if stats is not None: stats["not_niche"] += 1
@@ -1811,7 +1939,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     cld_status = "✅" if _cloudinary_ready else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v1.4.1 (Webhook)</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v1.4.2 (Webhook)</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"☁️ Cloudinary : {cld_status}\n"
@@ -1830,7 +1958,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/test — test complet sur Telegram + Facebook + Instagram\n"
         "/cancel — vide la file d'attente\n\n"
         "🤖 <b>Auto</b> : urgents immédiats, standards 8-10/12-14/18-20h, max 5/jour, validité 4h\n"
-        "☁️ <b>v1.4.1</b> : Webhook Telegram + Cloudinary + diagnostic rejets",
+        "☁️ <b>v1.4.2</b> : Lecture prix barré Dealabs + CamelCamelCamel + diagnostic rejets",
         parse_mode=ParseMode.HTML)
 
 async def reset_scan_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -2057,7 +2185,6 @@ async def auto_scan_job(context: ContextTypes.DEFAULT_TYPE):
     _scan_running = True
     _scan_started_at = time.time()
     try:
-        if paris_now().hour == 8: await flush_night_deals(context)
         stats = new_scan_stats()
         deals = await _run_scan_async(stats)
         print(f"→ {len(deals)} deal(s) niche trouvé(s) sur {len(RSS_URLS)} flux", flush=True)
@@ -2125,9 +2252,14 @@ async def _run_webhook_app(app):
         url=WEBHOOK_URL,
         secret_token=WEBHOOK_SECRET or None,
         drop_pending_updates=True,
+        allowed_updates=Update.ALL_TYPES,
     )
     print(f"🪝 Webhook Telegram enregistré : {WEBHOOK_URL}", flush=True)
+
     await app.start()
+    if app.updater and app.updater.running:
+        await app.updater.stop()
+        print("🛑 Updater polling arrêté (mode webhook custom actif)", flush=True)
 
     try:
         while True:
@@ -2136,11 +2268,12 @@ async def _run_webhook_app(app):
         await app.stop()
         await app.shutdown()
 
+
 def main():
     os.makedirs(DEAL_IMAGES_DIR, exist_ok=True)
     threading.Thread(target=run_health_server, daemon=True).start()
     cld_ok = init_cloudinary()
-    print(f"🤖 FlashDeal v1.4.1 (Webhook) en écoute... (curl_cffi: {'✅' if HAS_CURL_CFFI else '❌ fallback requests'})", flush=True)
+    print(f"🤖 FlashDeal v1.4.2 (Webhook) en écoute... (curl_cffi: {'✅' if HAS_CURL_CFFI else '❌ fallback requests'})", flush=True)
     print(f"☁️ Cloudinary : {'✅ ' + CLOUDINARY_CLOUD_NAME if cld_ok else '❌ non configuré (repli /tmp)'}", flush=True)
     print(f"⚡ Optimisations : max {MAX_ITEMS_PER_FEED} items/flux, timeout {FETCH_TIMEOUT}s, scan thread séparé", flush=True)
     db_init()
@@ -2168,13 +2301,16 @@ def main():
     if app.job_queue:
         app.job_queue.run_repeating(auto_scan_job, interval=SCAN_INTERVAL, first=10)
         app.job_queue.run_repeating(expire_job, interval=900, first=60)
-        app.job_queue.run_daily(reminder_job, time=datetime.now().replace(hour=REMINDER_HOUR, minute=0, second=0, microsecond=0).time())
-        app.job_queue.run_daily(flush_night_deals, time=datetime.now().replace(hour=8, minute=0, second=0, microsecond=0).time())
-        print("⏰ Jobs programmés", flush=True)
+        reminder_time = dtime(hour=REMINDER_HOUR, minute=0, second=0, tzinfo=PARIS_TZ)
+        flush_time    = dtime(hour=8, minute=0, second=0, tzinfo=PARIS_TZ)
+        app.job_queue.run_daily(reminder_job, time=reminder_time, name="reminder_paris")
+        app.job_queue.run_daily(flush_night_deals, time=flush_time, name="flush_night_paris")
+        print(f"⏰ Jobs programmés (reminder {REMINDER_HOUR}h Paris, flush 08h Paris)", flush=True)
     else:
-        print("⚠️ job_queue indisponible", flush=True)
+        print("⚠️ job_queue indisponible — installe python-telegram-bot[job-queue]", flush=True)
 
     loop.run_until_complete(_run_webhook_app(app))
+
 
 if __name__ == "__main__":
     main()
