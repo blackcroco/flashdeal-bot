@@ -19,13 +19,12 @@ import requests
 import psycopg2
 import cloudinary
 import cloudinary.uploader
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, MarkupResemblesLocatorWarning
 from PIL import Image, ImageDraw, ImageFont
 from telegram import (
     Update,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
-    ChatMemberUpdated,
 )
 from telegram.constants import ParseMode
 from telegram.ext import (
@@ -44,6 +43,7 @@ except Exception:
     HAS_CURL_CFFI = False
 
 warnings.filterwarnings("ignore", category=UserWarning, module="bs4")
+warnings.filterwarnings("ignore", category=MarkupResemblesLocatorWarning)
 logger = logging.getLogger(__name__)
 
 PARIS_TZ = ZoneInfo("Europe/Paris")
@@ -64,11 +64,16 @@ FB_PAGE_ID      = os.getenv("FB_PAGE_ID", "")
 FB_PAGE_TOKEN   = os.getenv("FB_PAGE_TOKEN", "")
 FB_GRAPH_URL    = "https://graph.facebook.com/v21.0"
 
+WEBHOOK_BASE_URL = (os.getenv("WEBHOOK_BASE_URL") or "https://flashdeal-bot.onrender.com").rstrip("/")
+WEBHOOK_SECRET   = (os.getenv("WEBHOOK_SECRET") or "").strip()
+WEBHOOK_PATH     = f"/webhook/{WEBHOOK_SECRET}" if WEBHOOK_SECRET else "/webhook/flashdeal"
+WEBHOOK_URL      = f"{WEBHOOK_BASE_URL}{WEBHOOK_PATH}"
+
 CLOUDINARY_CLOUD_NAME = (os.getenv("CLOUDINARY_CLOUD_NAME") or "").strip()
 CLOUDINARY_API_KEY    = (os.getenv("CLOUDINARY_API_KEY") or "").strip()
 CLOUDINARY_API_SECRET = (os.getenv("CLOUDINARY_API_SECRET") or "").strip()
 
-SITE_URL      = "https://flashdeal-bot.onrender.com/deals"
+SITE_URL      = f"{WEBHOOK_BASE_URL}/deals"
 TELEGRAM_URL  = "https://t.me/FlashDealFr"
 FACEBOOK_URL  = "https://www.facebook.com/share/1CYYxkb98K/"
 INSTAGRAM_URL = "https://www.instagram.com/flashdeal.officiel"
@@ -78,12 +83,14 @@ BANNER_URL = "https://raw.githubusercontent.com/blackcroco/flashdeal-bot/main/Ba
 
 DEAL_IMAGES_DIR = "/tmp/deal_images"
 
-# ---------- OPTIMISATIONS v1.3.9 ----------
+# ---------- OPTIMISATIONS v1.4.0-webhook ----------
 MAX_ITEMS_PER_FEED = 25
 MAX_ITEMS_CAMELCAMEL = 20
 FETCH_TIMEOUT = 6
 _scan_running = False
 _cloudinary_ready = False
+_ptb_app = None
+_ptb_loop = None
 
 def init_cloudinary() -> bool:
     global _cloudinary_ready
@@ -332,7 +339,6 @@ SLOT_MORNING = (8, 10)
 SLOT_NOON    = (12, 14)
 SLOT_EVENING = (18, 20)
 REMINDER_HOUR = 16
-SITE_MAX_AGE_DAYS = 7
 SITE_DEAL_TTL_HOURS = 24
 
 PENDING: dict[str, dict] = {}
@@ -385,7 +391,7 @@ def extract_brand(title: str) -> str:
     return ""
 
 def _safe_deal_filename(deal_id: str) -> str:
-    h = base64.urlsafe_bencode(deal_id.encode("utf-8")).decode("ascii").rstrip("=") if hasattr(base64, "urlsafe_bencode") else base64.urlsafe_b64encode(deal_id.encode("utf-8")).decode("ascii").rstrip("=")
+    h = base64.urlsafe_b64encode(deal_id.encode("utf-8")).decode("ascii").rstrip("=")
     return h[:64].replace("/", "_").replace("+", "-")
 
 def _cleanup_old_images():
@@ -404,7 +410,7 @@ def _cleanup_old_images():
         pass
 
 def deal_image_public_url(deal_id: str) -> str:
-    return f"https://flashdeal-bot.onrender.com/img/{_safe_deal_filename(deal_id)}.png"
+    return f"{WEBHOOK_BASE_URL}/img/{_safe_deal_filename(deal_id)}.png"
 
 # ---------- NEON ----------
 def db_connect():
@@ -853,7 +859,7 @@ def build_social_caption(deal: dict, platform: str = "instagram") -> str:
         lines.append(f"👉 Voir l'offre Amazon : {deal['affiliate_url']}")
         lines.append("(Lien affilié Amazon)")
         lines.append("")
-        lines.append("🌐 Voir tous les deals : flashdeal-bot.onrender.com/deals")
+        lines.append(f"🌐 Voir tous les deals : {WEBHOOK_BASE_URL.replace('https://', '')}/deals")
         lines.append("📸 Insta : instagram.com/flashdeal.officiel")
         lines.append("📢 Telegram : t.me/FlashDealFr")
     elif platform == "instagram":
@@ -915,8 +921,38 @@ def publish_to_facebook(deal: dict, image_url: str | None) -> bool:
     except Exception as e:
         print(f"⚠️ Exception Facebook : {e}", flush=True); return False
 
-# ---------- SERVEUR HTTP ----------
+# ---------- SERVEUR HTTP + WEBHOOK ----------
 class HealthHandler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        path = self.path.split("?")[0]
+        if path == WEBHOOK_PATH:
+            if WEBHOOK_SECRET:
+                header_secret = self.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
+                if header_secret != WEBHOOK_SECRET:
+                    self.send_response(403)
+                    self.end_headers()
+                    return
+            content_len = int(self.headers.get("Content-Length", "0") or "0")
+            body = self.rfile.read(content_len) if content_len > 0 else b""
+            try:
+                payload = json.loads(body.decode("utf-8"))
+                if _ptb_app is not None and _ptb_loop is not None and not _ptb_loop.is_closed():
+                    update = Update.de_json(payload, _ptb_app.bot)
+                    asyncio.run_coroutine_threadsafe(_ptb_app.update_queue.put(update), _ptb_loop)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"ok":true}')
+            except Exception as e:
+                print(f"⚠️ Webhook POST erreur : {e}", flush=True)
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"ok":true}')
+            return
+
+        self.send_response(404)
+        self.end_headers()
+
     def do_GET(self):
         ua = self.headers.get("User-Agent", "") or ""
         if "UptimeRobot" in ua:
@@ -950,7 +986,7 @@ class HealthHandler(BaseHTTPRequestHandler):
             robots = (
                 "User-agent: *\n"
                 "Allow: /\n"
-                "Sitemap: https://flashdeal-bot.onrender.com/sitemap.xml\n"
+                f"Sitemap: {WEBHOOK_BASE_URL}/sitemap.xml\n"
             )
             self.send_response(200)
             self.send_header("Content-Type", "text/plain; charset=utf-8")
@@ -1202,7 +1238,6 @@ class HealthHandler(BaseHTTPRequestHandler):
     footer .join-title {{ font-size: 15px; font-weight: 700; color: #1d1d1f; margin-bottom: 12px; }}
     footer .social-links {{ display: flex; justify-content: center; gap: 10px; flex-wrap: wrap; margin: 15px 0; }}
     footer .social-links a {{ display: inline-flex; align-items: center; gap: 8px; padding: 10px 18px; background: white; border-radius: 20px; text-decoration: none; font-weight: 600; color: #1d1d1f; font-size: 14px; box-shadow: 0 2px 8px rgba(0,0,0,0.06); border: 1px solid #eee; }}
-    footer .social-links svg {{ width: 20px; height: 20px; flex-shrink: 0; }}
     footer .disclaimer {{ font-size: 0.72em; color: #aaa; margin-top: 12px; line-height: 1.4; }}
     .lightbox {{ display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.92); z-index: 9999; align-items: center; justify-content: center; padding: 20px; }}
     .lightbox.open {{ display: flex; }}
@@ -1327,6 +1362,7 @@ class HealthHandler(BaseHTTPRequestHandler):
 
 def run_health_server():
     server = HTTPServer(("0.0.0.0", PORT), HealthHandler)
+    print(f"🌐 Serveur HTTP + Webhook en écoute sur 0.0.0.0:{PORT} (route {WEBHOOK_PATH})", flush=True)
     server.serve_forever()
 
 # ---------- HELPERS AMAZON ----------
@@ -1689,7 +1725,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     cld_status = "✅" if _cloudinary_ready else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v1.3.9</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v1.4.0 (Webhook)</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"☁️ Cloudinary : {cld_status}\n"
@@ -1707,7 +1743,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/test — test complet sur Telegram + Facebook + Instagram\n"
         "/cancel — vide la file d'attente\n\n"
         "🤖 <b>Auto</b> : urgents immédiats, standards 8-10/12-14/18-20h, max 5/jour, validité 4h\n"
-        "☁️ <b>v1.3.9</b> : images persistantes Cloudinary + error_handler PTB",
+        "☁️ <b>v1.4.0</b> : Webhook Telegram + Cloudinary + error_handler PTB",
         parse_mode=ParseMode.HTML)
 
 async def stats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1965,16 +2001,37 @@ async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
 async def telegram_error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
     err = context.error
     if err and "Conflict" in str(err):
-        print(f"⚠️ Conflit Telegram getUpdates (doublon actif) : {err}", flush=True)
+        print(f"⚠️ Conflit Telegram : {err}", flush=True)
         return
     logger.exception("Erreur PTB non gérée (update=%s) : %s", update, err)
 
-# ---------- MAIN ----------
+# ---------- MAIN (WEBHOOK) ----------
+async def _run_webhook_app(app):
+    global _ptb_app, _ptb_loop
+    _ptb_app = app
+    _ptb_loop = asyncio.get_running_loop()
+
+    await app.initialize()
+    await app.bot.set_webhook(
+        url=WEBHOOK_URL,
+        secret_token=WEBHOOK_SECRET or None,
+        drop_pending_updates=True,
+    )
+    print(f"🪝 Webhook Telegram enregistré : {WEBHOOK_URL}", flush=True)
+    await app.start()
+
+    try:
+        while True:
+            await asyncio.sleep(3600)
+    finally:
+        await app.stop()
+        await app.shutdown()
+
 def main():
     os.makedirs(DEAL_IMAGES_DIR, exist_ok=True)
     threading.Thread(target=run_health_server, daemon=True).start()
     cld_ok = init_cloudinary()
-    print(f"🤖 FlashDeal v1.3.9 en écoute... (curl_cffi: {'✅' if HAS_CURL_CFFI else '❌ fallback requests'})", flush=True)
+    print(f"🤖 FlashDeal v1.4.0 (Webhook) en écoute... (curl_cffi: {'✅' if HAS_CURL_CFFI else '❌ fallback requests'})", flush=True)
     print(f"☁️ Cloudinary : {'✅ ' + CLOUDINARY_CLOUD_NAME if cld_ok else '❌ non configuré (repli /tmp)'}", flush=True)
     print(f"⚡ Optimisations : max {MAX_ITEMS_PER_FEED} items/flux, timeout {FETCH_TIMEOUT}s, scan thread séparé", flush=True)
     db_init()
@@ -1983,6 +2040,7 @@ def main():
     print(f"📸 Instagram : {ig_ok}", flush=True)
     print(f"📘 Facebook : {fb_ok}", flush=True)
     print(f"📡 {len(RSS_URLS)} flux RSS configurés", flush=True)
+
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
     request = HTTPXRequest(read_timeout=30.0, write_timeout=30.0, connect_timeout=15.0)
@@ -1996,14 +2054,17 @@ def main():
     app.add_handler(CallbackQueryHandler(on_callback))
     app.add_handler(ChatMemberHandler(on_chat_member, ChatMemberHandler.CHAT_MEMBER))
     app.add_error_handler(telegram_error_handler)
+
     if app.job_queue:
         app.job_queue.run_repeating(auto_scan_job, interval=SCAN_INTERVAL, first=10)
         app.job_queue.run_repeating(expire_job, interval=900, first=60)
         app.job_queue.run_daily(reminder_job, time=datetime.now().replace(hour=REMINDER_HOUR, minute=0, second=0, microsecond=0).time())
         app.job_queue.run_daily(flush_night_deals, time=datetime.now().replace(hour=8, minute=0, second=0, microsecond=0).time())
         print("⏰ Jobs programmés", flush=True)
-    else: print("⚠️ job_queue indisponible", flush=True)
-    app.run_polling()
+    else:
+        print("⚠️ job_queue indisponible", flush=True)
+
+    loop.run_until_complete(_run_webhook_app(app))
 
 if __name__ == "__main__":
     main()
