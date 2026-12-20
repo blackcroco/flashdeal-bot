@@ -12,7 +12,7 @@ import logging
 from datetime import datetime, timedelta, date
 from zoneinfo import ZoneInfo
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from urllib.parse import quote, unquote
+from urllib.parse import quote, unquote, urlparse, parse_qs
 
 import feedparser
 import requests
@@ -83,11 +83,13 @@ BANNER_URL = "https://raw.githubusercontent.com/blackcroco/flashdeal-bot/main/Ba
 
 DEAL_IMAGES_DIR = "/tmp/deal_images"
 
-# ---------- OPTIMISATIONS v1.4.0-webhook ----------
+# ---------- OPTIMISATIONS v1.4.1-webhook ----------
 MAX_ITEMS_PER_FEED = 25
 MAX_ITEMS_CAMELCAMEL = 20
 FETCH_TIMEOUT = 6
+SCAN_LOCK_TIMEOUT_SEC = 600
 _scan_running = False
+_scan_started_at = 0.0
 _cloudinary_ready = False
 _ptb_app = None
 _ptb_loop = None
@@ -213,7 +215,7 @@ BLACKLIST_KEYWORDS = [
     "alienware", "pc portable", "ordinateur portable", "laptop", "chromebook",
     "pc gamer", "pc gaming", "gaming", "gamer",
     "souris gamer", "souris gaming", "clavier gamer", "clavier gaming",
-    "clavier", "keyboard", "cooler master", "ck720",
+    "cooler master", "ck720",
     "casque gamer", "casque gaming", "casque audio", "écran gamer", "ecran gamer",
     "écouteurs", "ecouteurs", "earbuds", "airpods", "intra-auriculaire", "wf-1000xm", "sony wf-",
     "carte graphique", "processeur", "nvidia", "geforce", "rtx ", "gtx ",
@@ -224,7 +226,7 @@ BLACKLIST_KEYWORDS = [
     "smartphone", "téléphone portable", "telephone portable", "iphone", "android",
     "écran pc", "ecran pc", "moniteur", "webcam", "imprimante", "scanner",
     "tapis de souris", "tapis souris", "mousepad", "mouse pad", "corsair mm",
-    "montre", "casio", "bracelet", "digitale", "chronographe", "g-shock", "watch",
+    "casio", "digitale", "chronographe", "g-shock", "smartwatch",
 ]
 
 URGENT_KEYWORDS = [
@@ -293,6 +295,22 @@ KNOWN_BRANDS = [
     "calor", "vital", "beko", "candy", "haier", "hisense", "tcl", "huawei",
     "oppo", "oneplus", "google", "ring", "eufy", "roborock", "alienware", "wellent", "mova", "ninja",
 ]
+
+def new_scan_stats() -> dict:
+    return {
+        "total": 0,
+        "no_amazon": 0,
+        "resolved_redirects": 0,
+        "already_seen": 0,
+        "not_niche": 0,
+        "reject_reasons": {
+            "blacklisted": 0,
+            "no_niche_kw": 0,
+            "no_price": 0,
+            "discount_lt_10": 0,
+            "discount_10_14_low_price": 0,
+        },
+    }
 
 def get_hashtags(title: str, category: str = "") -> str:
     title_lower = (title or "").lower()
@@ -946,6 +964,7 @@ class HealthHandler(BaseHTTPRequestHandler):
             except Exception as e:
                 print(f"⚠️ Webhook POST erreur : {e}", flush=True)
                 self.send_response(200)
+                self.send_header("Content-Type", "application/json")
                 self.end_headers()
                 self.wfile.write(b'{"ok":true}')
             return
@@ -1366,14 +1385,14 @@ def run_health_server():
     server.serve_forever()
 
 # ---------- HELPERS AMAZON ----------
-def fetch_url_smart(url: str, timeout: int = FETCH_TIMEOUT):
+def fetch_url_smart(url: str, timeout: int = FETCH_TIMEOUT, allow_redirects: bool = True):
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36", "Accept-Language": "fr-FR,fr;q=0.9,en;q=0.8"}
     if HAS_CURL_CFFI:
         try:
-            return cffi_requests.get(url, impersonate="chrome", timeout=timeout, headers=headers)
+            return cffi_requests.get(url, impersonate="chrome", timeout=timeout, headers=headers, allow_redirects=allow_redirects)
         except Exception as e:
             print(f"⚠️ curl_cffi échoué ({e}) → fallback requests", flush=True)
-    return requests.get(url, timeout=timeout, headers=headers)
+    return requests.get(url, timeout=timeout, headers=headers, allow_redirects=allow_redirects)
 
 def add_affiliate_tag(url: str) -> str:
     if "amazon." not in url and "amzn." not in url: return url
@@ -1406,6 +1425,36 @@ def get_merchant_from_entry(entry) -> str:
     except Exception: pass
     return ""
 
+def _extract_redirect_target(url: str) -> str | None:
+    if not url:
+        return None
+    try:
+        parsed = urlparse(unquote(url))
+        qs = parse_qs(parsed.query)
+        for key in ("url", "u", "target", "redirect", "dest", "destination", "link"):
+            for val in qs.get(key, []):
+                val_dec = unquote(val)
+                if "amazon." in val_dec.lower() or "amzn." in val_dec.lower():
+                    return val_dec.split("?")[0].split("#")[0]
+    except Exception:
+        pass
+    return None
+
+def _resolve_short_redirect(url: str) -> str | None:
+    if not url:
+        return None
+    try:
+        r = fetch_url_smart(url, timeout=4, allow_redirects=True)
+        final_url = getattr(r, "url", "") or ""
+        if "amazon." in final_url.lower() or "amzn." in final_url.lower():
+            return final_url.split("?")[0].split("#")[0]
+        m = re.search(r'https?://(?:www\.)?amazon\.[a-z.]+/[^\s"\'<>]+', getattr(r, "text", "") or "", re.IGNORECASE)
+        if m:
+            return m.group(0).split("?")[0].split("#")[0]
+    except Exception:
+        pass
+    return None
+
 def extract_amazon_from_text(text: str) -> str | None:
     if not text: return None
     decoded = html.unescape(text)
@@ -1415,13 +1464,20 @@ def extract_amazon_from_text(text: str) -> str | None:
         for url in matches:
             clean = url.split("?")[0].split("#")[0]
             if extract_asin(clean): return clean
+            if any(h in clean.lower() for h in ("amzn.to/", "amzn.eu/", "a.co/")):
+                resolved = _resolve_short_redirect(clean)
+                if resolved and extract_asin(resolved):
+                    return resolved
     try:
         soup = BeautifulSoup(decoded, "html.parser")
         for a in soup.find_all("a", href=True):
-            href = a["href"]
+            href = html.unescape(a["href"])
             if amazon_regex.search(href):
                 clean = href.split("?")[0].split("#")[0]
                 if extract_asin(clean): return clean
+            red = _extract_redirect_target(href)
+            if red and extract_asin(red):
+                return red
     except Exception: pass
     asin_matches = re.findall(r'\b([A-Z0-9]{10})\b', decoded)
     for candidate in asin_matches:
@@ -1434,6 +1490,14 @@ def extract_amazon_link(entry, scrape_fallback: bool = True, stats: dict | None 
     if "amazon." in link.lower() or "amzn." in link.lower():
         clean = link.split("?")[0].split("#")[0]
         if extract_asin(clean): return clean
+        resolved = _resolve_short_redirect(clean)
+        if resolved and extract_asin(resolved):
+            if stats is not None: stats["resolved_redirects"] += 1
+            return resolved
+    red_link = _extract_redirect_target(link)
+    if red_link and extract_asin(red_link):
+        if stats is not None: stats["resolved_redirects"] += 1
+        return red_link
     if "camelcamelcamel.com/product/" in link.lower():
         m = re.search(r"camelcamelcamel\.com/product/([A-Z0-9]{10})", link, re.IGNORECASE)
         if m: return f"https://www.amazon.fr/dp/{m.group(1)}"
@@ -1446,7 +1510,9 @@ def extract_amazon_link(entry, scrape_fallback: bool = True, stats: dict | None 
     for content in candidates:
         if not content: continue
         amazon_url = extract_amazon_from_text(content)
-        if amazon_url: return amazon_url
+        if amazon_url:
+            if stats is not None: stats["resolved_redirects"] += 1
+            return amazon_url
     if scrape_fallback and entry.get("link") and "dealabs.com" in entry["link"].lower():
         try:
             r = fetch_url_smart(entry["link"], timeout=FETCH_TIMEOUT)
@@ -1454,7 +1520,9 @@ def extract_amazon_link(entry, scrape_fallback: bool = True, stats: dict | None 
                 if "cloudflare" in r.text.lower()[:2000] and "challenge" in r.text.lower()[:2000]:
                     print(f"⚠️ Cloudflare bloqué sur {entry.get('link','')[:50]}", flush=True); return None
                 amazon_url = extract_amazon_from_text(r.text)
-                if amazon_url: return amazon_url
+                if amazon_url:
+                    if stats is not None: stats["resolved_redirects"] += 1
+                    return amazon_url
         except Exception as e:
             print(f"⚠️ Scrape Dealabs {entry.get('link','')[:50]} : {e}", flush=True)
     return None
@@ -1549,25 +1617,41 @@ def is_blacklisted(deal: dict) -> bool:
     text = ((deal.get("title", "") or "") + " " + (deal.get("summary_text", "") or "")).lower()
     return any(kw in text for kw in BLACKLIST_KEYWORDS)
 
-def matches_niche(deal: dict) -> bool:
-    if is_blacklisted(deal): return False
+def matches_niche(deal: dict, stats: dict | None = None) -> bool:
+    reasons = stats["reject_reasons"] if (stats is not None and "reject_reasons" in stats) else None
+    if is_blacklisted(deal):
+        if reasons is not None: reasons["blacklisted"] += 1
+        return False
     text = ((deal.get("title", "") or "") + " " + (deal.get("source_link", "") or "") + " " + (deal.get("summary_text", "") or "")).lower()
     if not any(kw in text for kw in NICHE_KEYWORDS):
+        if reasons is not None: reasons["no_niche_kw"] += 1
+        return False
+    if not deal.get("price"):
+        if reasons is not None: reasons["no_price"] += 1
         return False
     discount = deal.get("discount") or 0
     price = 0.0
     try:
-        if deal.get("price"):
-            price = float(deal["price"].replace(",", "."))
+        price = float(deal["price"].replace(",", "."))
     except ValueError:
         price = 0.0
     if discount < 10:
+        if reasons is not None: reasons["discount_lt_10"] += 1
         return False
-    if discount < 15 and price <= 100:
-        return False
-    if not deal.get("price"):
+    if discount < 15 and price < 50:
+        if reasons is not None: reasons["discount_10_14_low_price"] += 1
         return False
     return True
+
+def format_reject_reasons(stats: dict) -> str:
+    rr = stats.get("reject_reasons") or {}
+    if not rr:
+        return ""
+    return (
+        f"🧩 Détail rejets : blacklist={rr.get('blacklisted', 0)}, "
+        f"no_kw={rr.get('no_niche_kw', 0)}, no_price={rr.get('no_price', 0)}, "
+        f"disc<10={rr.get('discount_lt_10', 0)}, disc10-14<50€={rr.get('discount_10_14_low_price', 0)}"
+    )
 
 def is_urgent(deal: dict) -> bool:
     title = deal.get("title", "").lower()
@@ -1674,7 +1758,7 @@ def parse_feed(url: str, stats: dict | None = None) -> list[dict]:
             except ValueError: pass
         image_url = get_amazon_og_image(amazon_url, asin=asin) or get_entry_image(entry)
         deal = {"id": deal_id, "title": entry.get("title", "Deal Amazon"), "old_price": old_p, "price": new_p, "discount": discount, "affiliate_url": clean_url, "amazon_url": amazon_url, "asin": asin, "source_link": entry.get("link", ""), "summary_text": summary_text[:300], "image_url": image_url or ""}
-        if matches_niche(deal): deals.append(deal)
+        if matches_niche(deal, stats): deals.append(deal)
         else:
             if stats is not None: stats["not_niche"] += 1
     return deals
@@ -1689,6 +1773,8 @@ def parse_all_feeds(stats: dict | None = None) -> list[dict]:
             for d in deals:
                 if d["id"] not in seen_ids: seen_ids.add(d["id"]); all_deals.append(d)
         except Exception as e: print(f"⚠️ Erreur flux {url} : {e}", flush=True)
+    if stats is not None:
+        print(f"📉 {format_reject_reasons(stats)} | redirects={stats.get('resolved_redirects', 0)}", flush=True)
     return all_deals
 
 # ---------- ENVOI DEALS ----------
@@ -1725,26 +1811,35 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     cld_status = "✅" if _cloudinary_ready else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v1.4.0 (Webhook)</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v1.4.1 (Webhook)</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"☁️ Cloudinary : {cld_status}\n"
         f"📸 Instagram : {ig_status}\n"
         f"📘 Facebook : {fb_status}\n"
         f"📡 Sources : {len(RSS_URLS)} flux\n\n"
-        f"/scan — scanner maintenant\n/stats — statistiques clics\n/test — test complet\n/cancel — vider la file\n/help — aide",
+        f"/scan — scanner maintenant\n/reset_scan — débloquer le scan\n/stats — statistiques clics\n/test — test complet\n/cancel — vider la file\n/help — aide",
         parse_mode=ParseMode.HTML)
 
 async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         "📖 <b>Commandes</b>\n\n"
         "/scan — scanne tous les flux RSS (+ diagnostic, force l'envoi)\n"
+        "/reset_scan — libère le verrou de scan si bloqué\n"
         "/stats — statistiques des clics (admin uniquement)\n"
         "/test — test complet sur Telegram + Facebook + Instagram\n"
         "/cancel — vide la file d'attente\n\n"
         "🤖 <b>Auto</b> : urgents immédiats, standards 8-10/12-14/18-20h, max 5/jour, validité 4h\n"
-        "☁️ <b>v1.4.0</b> : Webhook Telegram + Cloudinary + error_handler PTB",
+        "☁️ <b>v1.4.1</b> : Webhook Telegram + Cloudinary + diagnostic rejets",
         parse_mode=ParseMode.HTML)
+
+async def reset_scan_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    global _scan_running, _scan_started_at
+    if update.effective_user.id != OWNER_ID:
+        await update.message.reply_text("⛔ Réservé au propriétaire."); return
+    _scan_running = False
+    _scan_started_at = 0.0
+    await update.message.reply_text("🔓 Verrou de scan réinitialisé.")
 
 async def stats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != OWNER_ID:
@@ -1767,18 +1862,29 @@ async def _run_scan_async(stats: dict) -> list[dict]:
     return await asyncio.to_thread(parse_all_feeds, stats)
 
 async def scan_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    global _scan_running
+    global _scan_running, _scan_started_at
     if update.effective_user.id != OWNER_ID:
         await update.message.reply_text("⛔ Réservé au propriétaire."); return
-    if _scan_running:
+    if _scan_running and (time.time() - _scan_started_at) < SCAN_LOCK_TIMEOUT_SEC:
         await update.message.reply_text("⏳ Un scan est déjà en cours, patiente quelques secondes...")
         return
     _scan_running = True
+    _scan_started_at = time.time()
     try:
         await update.message.reply_text("🔎 Scan des flux en cours (mode forcé, envoi immédiat)...")
-        stats = {"total": 0, "no_amazon": 0, "already_seen": 0, "not_niche": 0}
+        stats = new_scan_stats()
         deals = await _run_scan_async(stats)
-        diagnostic = f"📊 <b>Diagnostic scan</b>\n\n📥 Entrées RSS lues : {stats['total']}\n🔗 Sans lien Amazon : {stats['no_amazon']}\n👁️ Déjà vus : {stats['already_seen']}\n🚫 Hors niche : {stats['not_niche']}\n✅ Nouveaux deals niche : {len(deals)}"
+        details = html.escape(format_reject_reasons(stats))
+        diagnostic = (
+            f"📊 <b>Diagnostic scan</b>\n\n"
+            f"📥 Entrées RSS lues : {stats['total']}\n"
+            f"🔗 Sans lien Amazon : {stats['no_amazon']}\n"
+            f"↪️ Liens résolus : {stats['resolved_redirects']}\n"
+            f"👁️ Déjà vus : {stats['already_seen']}\n"
+            f"🚫 Hors niche : {stats['not_niche']}\n"
+            f"✅ Nouveaux deals niche : {len(deals)}\n"
+            f"<code>{details}</code>"
+        )
         if not deals:
             await update.message.reply_text(f"Aucun nouveau deal dans la niche.\n\n{diagnostic}", parse_mode=ParseMode.HTML); return
         sent = 0
@@ -1787,6 +1893,7 @@ async def scan_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(f"✅ {sent} deal(s) envoyé(s) en modération.\n\n{diagnostic}", parse_mode=ParseMode.HTML)
     finally:
         _scan_running = False
+        _scan_started_at = 0.0
 
 async def test_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != OWNER_ID: return
@@ -1942,21 +2049,23 @@ async def on_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 # ---------- JOBS ----------
 async def auto_scan_job(context: ContextTypes.DEFAULT_TYPE):
-    global _scan_running
+    global _scan_running, _scan_started_at
     print("⏰ AUTO-SCAN démarré", flush=True)
-    if _scan_running:
+    if _scan_running and (time.time() - _scan_started_at) < SCAN_LOCK_TIMEOUT_SEC:
         print("⏭️ Scan déjà en cours, on saute cet auto-scan", flush=True)
         return
     _scan_running = True
+    _scan_started_at = time.time()
     try:
         if paris_now().hour == 8: await flush_night_deals(context)
-        stats = {"total": 0, "no_amazon": 0, "already_seen": 0, "not_niche": 0}
+        stats = new_scan_stats()
         deals = await _run_scan_async(stats)
         print(f"→ {len(deals)} deal(s) niche trouvé(s) sur {len(RSS_URLS)} flux", flush=True)
         for deal in deals[:10]: await send_deal_to_moderation(context, deal)
     except Exception as e: print(f"❌ auto-scan : {e}", flush=True)
     finally:
         _scan_running = False
+        _scan_started_at = 0.0
 
 async def flush_night_deals(context: ContextTypes.DEFAULT_TYPE):
     conn = db_connect()
@@ -1995,7 +2104,7 @@ async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
     if s < QUOTA_MIN_STANDARD:
         remaining = QUOTA_MIN_STANDARD - s
         await context.bot.send_message(chat_id=MOD_GROUP_ID, text=f"⚠️ <b>Rappel</b>\n\nSeulement {s} deal(s) publié(s) aujourd'hui. Objectif : {QUOTA_MIN_STANDARD}. Il manque {remaining} deal(s).", parse_mode=ParseMode.HTML)
-        deals = await _run_scan_async({"total": 0, "no_amazon": 0, "already_seen": 0, "not_niche": 0})
+        deals = await _run_scan_async(new_scan_stats())
         for deal in deals[:3]: await send_deal_to_moderation(context, deal)
 
 async def telegram_error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
@@ -2031,7 +2140,7 @@ def main():
     os.makedirs(DEAL_IMAGES_DIR, exist_ok=True)
     threading.Thread(target=run_health_server, daemon=True).start()
     cld_ok = init_cloudinary()
-    print(f"🤖 FlashDeal v1.4.0 (Webhook) en écoute... (curl_cffi: {'✅' if HAS_CURL_CFFI else '❌ fallback requests'})", flush=True)
+    print(f"🤖 FlashDeal v1.4.1 (Webhook) en écoute... (curl_cffi: {'✅' if HAS_CURL_CFFI else '❌ fallback requests'})", flush=True)
     print(f"☁️ Cloudinary : {'✅ ' + CLOUDINARY_CLOUD_NAME if cld_ok else '❌ non configuré (repli /tmp)'}", flush=True)
     print(f"⚡ Optimisations : max {MAX_ITEMS_PER_FEED} items/flux, timeout {FETCH_TIMEOUT}s, scan thread séparé", flush=True)
     db_init()
@@ -2047,6 +2156,7 @@ def main():
     app = ApplicationBuilder().token(TOKEN).request(request).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("help", help_cmd))
+    app.add_handler(CommandHandler("reset_scan", reset_scan_cmd))
     app.add_handler(CommandHandler("stats", stats_cmd))
     app.add_handler(CommandHandler("scan", scan_cmd))
     app.add_handler(CommandHandler("test", test_cmd))
