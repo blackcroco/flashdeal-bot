@@ -106,10 +106,14 @@ RSS_URLS = [
     "https://www.dealabs.com/rss/groupe/hygiene-sante-cosmetiques",
     "https://www.dealabs.com/rss/groupe/electromenager",
     "https://www.dealabs.com/rss/groupe/decoration",
+    "https://www.dealabs.com/rss/groupe/beaute",
+    "https://www.dealabs.com/rss/groupe/jardin-bricolage",
     "https://fr.camelcamelcamel.com/top_drops/feed",
     "https://fr.camelcamelcamel.com/top_drops/feed?bn=luminaires-eclairage&d=1&i=7&s=relative&t=recent",
     "https://fr.camelcamelcamel.com/top_drops/feed?bn=cuisine-maison&d=1&i=7&s=relative&t=recent",
     "https://fr.camelcamelcamel.com/top_drops/feed?bn=parfum-beaute&d=1&i=7&s=relative&t=recent",
+    "https://fr.camelcamelcamel.com/top_drops/feed?bn=gros-electromenager&d=1&i=7&s=relative&t=recent",
+    "https://fr.camelcamelcamel.com/top_drops/feed?bn=bricolage&d=1&i=7&s=relative&t=recent",
 ]
 
 NICHE_KEYWORDS = [
@@ -203,7 +207,8 @@ BLACKLIST_KEYWORDS = [
     "pc gamer", "pc gaming", "gaming", "gamer",
     "souris gamer", "souris gaming", "clavier gamer", "clavier gaming",
     "clavier", "keyboard", "cooler master", "ck720",
-    "casque gamer", "casque gaming", "écran gamer", "ecran gamer",
+    "casque gamer", "casque gaming", "casque audio", "écran gamer", "ecran gamer",
+    "écouteurs", "ecouteurs", "earbuds", "airpods", "intra-auriculaire", "wf-1000xm", "sony wf-",
     "carte graphique", "processeur", "nvidia", "geforce", "rtx ", "gtx ",
     "radeon", "core i7", "core i9", "ryzen", "macbook", "tablette graphique",
     "disque dur interne", "ssd interne", "barrette mémoire", "barrette memoire",
