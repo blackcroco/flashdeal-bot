@@ -84,7 +84,7 @@ BANNER_URL = "https://raw.githubusercontent.com/blackcroco/flashdeal-bot/main/Ba
 
 DEAL_IMAGES_DIR = "/tmp/deal_images"
 
-# ---------- OPTIMISATIONS v1.4.15-webhook ----------
+# ---------- OPTIMISATIONS v1.4.16-webhook ----------
 MAX_ITEMS_PER_FEED = 40
 MAX_ITEMS_CAMELCAMEL = 20
 FETCH_TIMEOUT = 6
@@ -1596,7 +1596,6 @@ def extract_amazon_link(entry, scrape_fallback: bool = True, stats: dict | None 
     return None
 
 def extract_prices_from_text(text: str) -> tuple[str | None, str | None]:
-    """v1.4.15 : prix Dealabs — retry renforcé sur les patterns."""
     if not text: return None, None
     decoded = html.unescape(text)
     old_price = None
@@ -1669,7 +1668,6 @@ def _parse_price_txt(txt: str) -> str | None:
         return None
 
 def _extract_prices_from_html(text: str) -> tuple[str | None, str | None]:
-    """Pour /diag_price — sélecteurs restreints + JSON-LD + meta + regex bornée."""
     soup = BeautifulSoup(text, "lxml")
     old_sels = [
         "span.a-price.a-text-price[data-a-strike='true'] span.a-offscreen",
@@ -1727,7 +1725,6 @@ def _extract_prices_from_html(text: str) -> tuple[str | None, str | None]:
     return None, None
 
 def scrape_amazon_prices(amazon_url: str) -> tuple[str | None, str | None]:
-    """Pour /diag_price uniquement (pas utilisé dans le pipeline)."""
     if "amazon." not in amazon_url: return None, None
     try:
         r = fetch_url_smart(amazon_url, timeout=FETCH_TIMEOUT)
@@ -2060,7 +2057,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     cld_status = "✅" if _cloudinary_ready else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v1.4.15 (Webhook)</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v1.4.16 (Webhook)</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"☁️ Cloudinary : {cld_status}\n"
@@ -2080,7 +2077,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/stats — statistiques des clics (admin uniquement)\n"
         "/test — test complet sur Telegram + Facebook + Instagram (⚠️ publie partout)\n"
         "/cancel — vide la file d'attente\n\n"
-        f"🤖 <b>v1.4.15</b> : prix Dealabs (fiabilité ~90 %), pré-filtre assoupli, seuil {MIN_DISCOUNT_PCT}%, {MAX_ITEMS_PER_FEED} items/flux, filtre anti-abus (ratio>{OLD_PRICE_RATIO_MAX}, remise>{MAX_DISCOUNT_PCT}%, prix<{MIN_PRICE_EUR}€ ou >{MAX_PRICE_EUR}€)",
+        f"🤖 <b>v1.4.16</b> : prix Dealabs, pré-filtre assoupli, seuil {MIN_DISCOUNT_PCT}%, {MAX_ITEMS_PER_FEED} items/flux, filtre anti-abus (ratio max {OLD_PRICE_RATIO_MAX}, remise max {MAX_DISCOUNT_PCT}%, prix min {MIN_PRICE_EUR}€ max {MAX_PRICE_EUR}€)",
         parse_mode=ParseMode.HTML)
 
 async def diag_price_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -2113,7 +2110,7 @@ async def diag_price_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"🏷️ Prix barré scrapé : <b>{old_p or '❌ None'}</b>",
             f"🖼️ Image : {'✅' if img else '❌'}",
             "",
-            "ℹ️ <i>Note : le scraper Amazon n'est plus utilisé dans le pipeline (v1.4.15 = Dealabs). Cette commande est juste un outil de vérification manuelle.</i>",
+            "ℹ️ <i>Note : le scraper Amazon n'est plus utilisé dans le pipeline (v1.4.16 = Dealabs). Cette commande est juste un outil de vérification manuelle.</i>",
         ]
         if new_p and old_p:
             try:
@@ -2168,7 +2165,7 @@ async def scan_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         deals = await _run_scan_async(stats)
         rr = stats["reject_reasons"]
         diag_lines = [
-            f"📊 <b>Diagnostic scan v1.4.15</b>\n",
+            f"📊 <b>Diagnostic scan v1.4.16</b>\n",
             f"📥 Entrées RSS lues : {stats['total']}",
             f"🔗 Sans lien Amazon : {stats['no_amazon']}",
             f"↪️ Liens résolus : {stats['resolved_redirects']}",
@@ -2189,12 +2186,19 @@ async def scan_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             diag_lines.append("   • " + ", ".join(short_names))
         if stats["flux_error"]:
             diag_lines.append(f"❌ Flux erreurs : {len(stats['flux_error'])}")
+        # v1.4.16 : libellés sans < > pour éviter le crash HTML
         diag_lines.append(
-            f"\n🔍 Détail rejets : blacklist={rr['blacklisted']} | niche={rr['no_niche_kw']} | "
-            f"prix={rr['no_price']} | sans_barré={rr['missing_old_price']} | "
-            f"<{MIN_PRICE_EUR}€={rr['price_too_low']} | >{MAX_PRICE_EUR}€={rr['price_too_high']} | "
-            f"old<new={rr['old_lt_new']} | remise<{MIN_DISCOUNT_PCT}%={rr['discount_lt_9']} | "
-            f"remise>{MAX_DISCOUNT_PCT}%={rr['discount_gt_90']} | absurde={rr['absurd_old_price']}"
+            f"\n🔍 Détail rejets :\n"
+            f"  • blacklist={rr['blacklisted']}\n"
+            f"  • niche={rr['no_niche_kw']}\n"
+            f"  • prix_manquant={rr['no_price']}\n"
+            f"  • prix_barré_manquant={rr['missing_old_price']}\n"
+            f"  • prix_trop_bas={rr['price_too_low']}\n"
+            f"  • prix_trop_haut={rr['price_too_high']}\n"
+            f"  • old_lt_new={rr['old_lt_new']}\n"
+            f"  • remise_trop_faible={rr['discount_lt_9']}\n"
+            f"  • remise_aberrante={rr['discount_gt_90']}\n"
+            f"  • old_absurde={rr['absurd_old_price']}"
         )
         diagnostic = "\n".join(diag_lines)
         if not deals:
@@ -2375,7 +2379,7 @@ async def auto_scan_job(context: ContextTypes.DEFAULT_TYPE):
         stats = new_scan_stats()
         deals = await _run_scan_async(stats)
         rr = stats["reject_reasons"]
-        print(f"→ {len(deals)} deal(s) niche trouvé(s) sur {len(RSS_URLS)} flux (blacklist={rr['blacklisted']}, niche={rr['no_niche_kw']}, prix={rr['no_price']}, absurde={rr['absurd_old_price']}, remise<9={rr['discount_lt_9']})", flush=True)
+        print(f"→ {len(deals)} deal(s) niche trouvé(s) sur {len(RSS_URLS)} flux (blacklist={rr['blacklisted']}, niche={rr['no_niche_kw']}, prix={rr['no_price']}, absurde={rr['absurd_old_price']}, remise_trop_faible={rr['discount_lt_9']})", flush=True)
         for deal in deals[:15]: await send_deal_to_moderation(context, deal)
     except Exception as e: print(f"❌ auto-scan : {e}", flush=True)
     finally:
@@ -2461,9 +2465,9 @@ def main():
     os.makedirs(DEAL_IMAGES_DIR, exist_ok=True)
     threading.Thread(target=run_health_server, daemon=True).start()
     cld_ok = init_cloudinary()
-    print(f"🤖 FlashDeal v1.4.15 (Webhook) en écoute... (curl_cffi: {'✅' if HAS_CURL_CFFI else '❌ fallback requests'})", flush=True)
+    print(f"🤖 FlashDeal v1.4.16 (Webhook) en écoute... (curl_cffi: {'✅' if HAS_CURL_CFFI else '❌ fallback requests'})", flush=True)
     print(f"☁️ Cloudinary : {'✅ ' + CLOUDINARY_CLOUD_NAME if cld_ok else '❌ non configuré (repli /tmp)'}", flush=True)
-    print(f"⚡ Optimisations : max {MAX_ITEMS_PER_FEED} items/flux, seuil {MIN_DISCOUNT_PCT}%, scan x{SCAN_CONCURRENCY}, source Dealabs + filtre anti-abus (ratio>{OLD_PRICE_RATIO_MAX}, remise>{MAX_DISCOUNT_PCT}%, prix<{MIN_PRICE_EUR}€ ou >{MAX_PRICE_EUR}€)", flush=True)
+    print(f"⚡ Optimisations : max {MAX_ITEMS_PER_FEED} items/flux, seuil {MIN_DISCOUNT_PCT}%, scan x{SCAN_CONCURRENCY}, source Dealabs + filtre anti-abus", flush=True)
     db_init()
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_ok = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
