@@ -84,7 +84,7 @@ BANNER_URL = "https://raw.githubusercontent.com/blackcroco/flashdeal-bot/main/Ba
 
 DEAL_IMAGES_DIR = "/tmp/deal_images"
 
-# ---------- OPTIMISATIONS v1.4.18-webhook ----------
+# ---------- OPTIMISATIONS v1.4.17-webhook ----------
 MAX_ITEMS_PER_FEED = 40
 MAX_ITEMS_CAMELCAMEL = 20
 FETCH_TIMEOUT = 6
@@ -1597,7 +1597,7 @@ def extract_amazon_link(entry, scrape_fallback: bool = True, stats: dict | None 
     return None
 
 def extract_prices_from_text(text: str) -> tuple[str | None, str | None]:
-    """v1.4.18 : accepte €, euros, euro, EUR, eur."""
+    """v1.4.17 : accepte €, euros, euro, EUR, eur."""
     if not text: return None, None
     decoded = html.unescape(text)
 
@@ -1637,7 +1637,7 @@ def extract_prices_from_text(text: str) -> tuple[str | None, str | None]:
     return None, None
 
 def _extract_prices_from_dealabs_desc(description: str) -> tuple[str | None, str | None]:
-    """v1.4.18 : extrait (old, new) de la description HTML Dealabs.
+    """v1.4.17 : extrait (old, new) de la description HTML Dealabs.
     Gère : 'X euros au lieu de Y euros', 'au lieu de Y €', 'avant Y €'."""
     if not description: return None, None
     decoded = html.unescape(description)
@@ -1950,6 +1950,10 @@ def parse_feed(url: str, stats: dict | None = None) -> list[dict]:
                 stats["no_amazon"] += 1
                 stats["prefiltered"] += 1
             continue
+        merchant = get_merchant_from_entry(entry)
+        if merchant and "amazon" not in merchant:
+            if stats is not None: stats["no_amazon"] += 1
+            continue
         amazon_url = extract_amazon_link(entry, scrape_fallback=(not is_camel), stats=stats)
         if not amazon_url:
             if stats is not None: stats["no_amazon"] += 1
@@ -1997,7 +2001,7 @@ def parse_feed(url: str, stats: dict | None = None) -> list[dict]:
                                 old_p = op.replace(".", ",")
                                 break
             except Exception: pass
-            # 3) Fallback v1.4.18 : si old_p manquant, chercher dans la description complète
+            # 3) Fallback v1.4.17 : si old_p manquant, chercher dans la description complète
             if not old_p and description:
                 desc_old, desc_new = _extract_prices_from_dealabs_desc(description)
                 if desc_old:
@@ -2076,4 +2080,490 @@ def parse_all_feeds(stats: dict | None = None) -> list[dict]:
     for res in results:
         if isinstance(res, list):
             for d in res:
-                if d["id"] not in seen_ids: seen_ids.add(d["id"]);
+                if d["id"] not in seen_ids: seen_ids.add(d["id"]); all_deals.append(d)
+    return all_deals
+
+# ---------- ENVOI DEALS ----------
+async def send_deal_to_moderation(context: ContextTypes.DEFAULT_TYPE, deal: dict, force: bool = False):
+    urgent = is_urgent(deal)
+    standard_count, _ = db_get_today_stats()
+    if not urgent and not force and standard_count >= QUOTA_MAX_STANDARD:
+        print("⏸️ Quota standard atteint", flush=True); return
+    if not urgent and not force and not in_slot():
+        print("⏸️ Hors créneau", flush=True); return
+    if urgent and is_night() and not force:
+        uid = f"night-{deal['id'][-8:]}"
+        db_mark_seen(deal["id"]); db_save_pending(uid, deal, True)
+        print("🌙 Deal urgent stocké pour 8h", flush=True); return
+    db_mark_seen(deal["id"])
+    uid = f"{'u' if urgent else 's'}-{deal['id'][-8:]}"
+    db_save_pending(uid, deal, urgent)
+    keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("✅ Publier", callback_data=f"pub:{uid}"), InlineKeyboardButton("❌ Rejeter", callback_data=f"rej:{uid}")]])
+    prefix = "⚡ <b>DEAL URGENT</b>\n\n" if urgent else "🆕 <b>Deal en attente</b>\n\n"
+    caption = prefix + build_caption(deal)
+    image = deal.get("image_url") or get_amazon_og_image(deal["amazon_url"], asin=deal.get("asin", ""))
+    try:
+        if image:
+            msg = await context.bot.send_photo(chat_id=MOD_GROUP_ID, photo=image, caption=caption, parse_mode=ParseMode.HTML, reply_markup=keyboard)
+        else:
+            msg = await context.bot.send_message(chat_id=MOD_GROUP_ID, text=caption, parse_mode=ParseMode.HTML, reply_markup=keyboard)
+        db_update_pending_msg(uid, msg.message_id)
+    except Exception as e: print(f"⚠️ envoi deal : {e}", flush=True)
+
+# ---------- COMMANDES ----------
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    s, u = db_get_today_stats()
+    ig_status = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
+    fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
+    cld_status = "✅" if _cloudinary_ready else "❌"
+    await update.message.reply_text(
+        f"✅ <b>FlashDeal v1.4.17 (Webhook)</b> opérationnel !\n\n"
+        f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
+        f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
+        f"☁️ Cloudinary : {cld_status}\n"
+        f"📸 Instagram : {ig_status}\n"
+        f"📘 Facebook : {fb_status}\n"
+        f"📡 Sources : {len(RSS_URLS)} flux\n"
+        f"🗂️ Prix : Dealabs (filtre anti-abus + fallback description)\n\n"
+        f"/scan — scanner maintenant\n/reset_scan — débloquer le scan\n/diag_price &lt;ASIN|URL&gt; — tester Amazon (safe, hors pipeline)\n/stats — statistiques clics\n/test — test complet (⚠️ publie partout)\n/cancel — vider la file\n/help — aide",
+        parse_mode=ParseMode.HTML)
+
+async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text(
+        "📖 <b>Commandes</b>\n\n"
+        "/scan — scanne tous les flux RSS (+ diagnostic, force l'envoi)\n"
+        "/reset_scan — libère le verrou de scan si bloqué\n"
+        "/diag_price &lt;ASIN|URL&gt; — scrape Amazon en DM (safe, ne publie rien)\n"
+        "/stats — statistiques des clics (admin uniquement)\n"
+        "/test — test complet sur Telegram + Facebook + Instagram (⚠️ publie partout)\n"
+        "/cancel — vide la file d'attente\n\n"
+        f"🤖 <b>v1.4.17</b> : prix Dealabs + fallback description (euros), pré-filtre assoupli, seuil {MIN_DISCOUNT_PCT}%, {MAX_ITEMS_PER_FEED} items/flux, filtre anti-abus",
+        parse_mode=ParseMode.HTML)
+
+async def diag_price_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != OWNER_ID:
+        await update.message.reply_text("⛔ Réservé au propriétaire."); return
+    args = context.args or []
+    if not args:
+        await update.message.reply_text("Usage : /diag_price B0XXXXXXXXX ou /diag_price https://www.amazon.fr/dp/B0XXXXXXXXX")
+        return
+    raw = " ".join(args).strip()
+    if raw.startswith("http"):
+        amazon_url = raw
+        asin = extract_asin(raw)
+    else:
+        asin = raw.upper().strip()
+        if not re.fullmatch(r"[A-Z0-9]{10}", asin):
+            await update.message.reply_text("❌ ASIN invalide. Format attendu : 10 caractères.")
+            return
+        amazon_url = f"https://www.amazon.fr/dp/{asin}"
+    await update.message.reply_text(f"🧪 Scraping Amazon pour {asin or amazon_url}... (safe, aucune publication)")
+    try:
+        old_p, new_p = scrape_amazon_prices(amazon_url)
+        img = get_amazon_og_image(amazon_url, asin=asin)
+        lines = [
+            f"🧪 <b>Diagnostic Amazon (hors pipeline)</b>",
+            f"ASIN : <code>{asin}</code>",
+            f"URL : <code>{amazon_url}</code>",
+            "",
+            f"💰 Prix actuel scrapé : <b>{new_p or '❌ None'}</b>",
+            f"🏷️ Prix barré scrapé : <b>{old_p or '❌ None'}</b>",
+            f"🖼️ Image : {'✅' if img else '❌'}",
+            "",
+            "ℹ️ <i>Note : le scraper Amazon n'est plus utilisé dans le pipeline (v1.4.17 = Dealabs). Cette commande est juste un outil de vérification manuelle.</i>",
+        ]
+        if new_p and old_p:
+            try:
+                o = float(old_p.replace(",", "."))
+                n = float(new_p.replace(",", "."))
+                lines.append(f"📉 Remise calculée : <b>-{round((1-n/o)*100)}%</b>")
+            except Exception: pass
+        await update.message.reply_text("\n".join(lines), parse_mode=ParseMode.HTML)
+    except Exception as e:
+        await update.message.reply_text(f"❌ Erreur diag_price : {e}")
+
+async def reset_scan_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    global _scan_running, _scan_started_at
+    if update.effective_user.id != OWNER_ID:
+        await update.message.reply_text("⛔ Réservé au propriétaire."); return
+    _scan_running = False
+    _scan_started_at = 0.0
+    await update.message.reply_text("🔓 Verrou de scan réinitialisé.")
+
+async def stats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != OWNER_ID:
+        await update.message.reply_text("⛔ Réservé au propriétaire."); return
+    stats = db_get_click_stats()
+    if not stats:
+        await update.message.reply_text("📊 Aucune statistique pour l'instant."); return
+    lines = ["📊 <b>Statistiques des clics</b>\n"]
+    for s in stats:
+        title = html.escape(s["title"][:40])
+        lines.append(f"<b>{title}</b>\n  👀 Voir: {s['voir']} | 💳 Achat: {s['achat']} | 🛒 Panier: {s['panier']} | 📊 Histo: {s['historique']}\n")
+    await update.message.reply_text("\n".join(lines), parse_mode=ParseMode.HTML)
+
+async def cancel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != OWNER_ID: return
+    PENDING.clear()
+    await update.message.reply_text("🗑️ File vidée.")
+
+async def _run_scan_async(stats: dict) -> list[dict]:
+    return await asyncio.to_thread(parse_all_feeds, stats)
+
+async def scan_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    global _scan_running, _scan_started_at
+    if update.effective_user.id != OWNER_ID:
+        await update.message.reply_text("⛔ Réservé au propriétaire."); return
+    if _scan_running and (time.time() - _scan_started_at) < SCAN_LOCK_TIMEOUT_SEC:
+        await update.message.reply_text("⏳ Un scan est déjà en cours, patiente quelques secondes...")
+        return
+    _scan_running = True
+    _scan_started_at = time.time()
+    try:
+        await update.message.reply_text("🔎 Scan des flux en cours (mode forcé, envoi immédiat)...")
+        stats = new_scan_stats()
+        deals = await _run_scan_async(stats)
+        rr = stats["reject_reasons"]
+        diag_lines = [
+            f"📊 <b>Diagnostic scan v1.4.17</b>\n",
+            f"📥 Entrées RSS lues : {stats['total']}",
+            f"🔗 Sans lien Amazon : {stats['no_amazon']}",
+            f"↪️ Liens résolus : {stats['resolved_redirects']}",
+            f"👁️ Déjà vus : {stats['already_seen']}",
+            f"🚫 Hors niche : {stats['not_niche']}",
+            f"✅ Nouveaux deals niche : {len(deals)}",
+            f"📡 Flux OK : {stats['flux_ok']}/{len(RSS_URLS)}",
+            f"🗂️ Source prix : Dealabs + fallback description",
+            f"🆕 Prix barrés trouvés via description : {stats['old_price_from_desc']}",
+        ]
+        if stats["flux_empty"]:
+            diag_lines.append(f"⚠️ Flux vides : {len(stats['flux_empty'])}")
+            short_names = []
+            for u in stats["flux_empty"]:
+                if "bn=" in u:
+                    short_names.append(u.split("bn=")[-1].split("&")[0])
+                else:
+                    short_names.append(u.replace("https://", "").replace("http://", "")[:40])
+            diag_lines.append("   • " + ", ".join(short_names))
+        if stats["flux_error"]:
+            diag_lines.append(f"❌ Flux erreurs : {len(stats['flux_error'])}")
+        diag_lines.append(
+            f"\n🔍 Détail rejets :\n"
+            f"  • blacklist={rr['blacklisted']}\n"
+            f"  • niche={rr['no_niche_kw']}\n"
+            f"  • prix_manquant={rr['no_price']}\n"
+            f"  • prix_barré_manquant={rr['missing_old_price']}\n"
+            f"  • prix_trop_bas={rr['price_too_low']}\n"
+            f"  • prix_trop_haut={rr['price_too_high']}\n"
+            f"  • old_lt_new={rr['old_lt_new']}\n"
+            f"  • remise_trop_faible={rr['discount_lt_9']}\n"
+            f"  • remise_aberrante={rr['discount_gt_90']}\n"
+            f"  • old_absurde={rr['absurd_old_price']}"
+        )
+        diagnostic = "\n".join(diag_lines)
+        if not deals:
+            await update.message.reply_text(f"Aucun nouveau deal dans la niche.\n\n{diagnostic}", parse_mode=ParseMode.HTML); return
+        sent = 0
+        for deal in deals[:15]:
+            await send_deal_to_moderation(context, deal, force=True); sent += 1
+        await update.message.reply_text(f"✅ {sent} deal(s) envoyé(s) en modération.\n\n{diagnostic}", parse_mode=ParseMode.HTML)
+    finally:
+        _scan_running = False
+        _scan_started_at = 0.0
+
+async def test_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != OWNER_ID: return
+    fake = {"id": f"test-{datetime.now().timestamp()}", "title": "Robot cuiseur Moulinex — Test Complet", "old_price": "199,99", "price": "89,99", "discount": 55, "affiliate_url": f"https://www.amazon.fr/dp/B000TEST00?tag={AFFILIATE_TAG}", "amazon_url": "https://www.amazon.fr/dp/B000TEST00", "asin": "B000TEST00", "source_link": "#", "published_at": paris_now().replace(tzinfo=None)}
+    test_image = "https://images.unsplash.com/photo-1505740420928-5e560c06d30e?w=800"
+    await update.message.reply_text("🧪 Test complet lancé (Telegram + FB + Insta)...")
+    tg_ok = False
+    composite = None
+    try:
+        composite = create_deal_image(test_image, fake, is_deal_of_day=True)
+        final_img = composite
+        if final_img:
+            pb = io.BytesIO(final_img); pb.name = "test.png"
+            await context.bot.send_photo(chat_id=CHANNEL_ID, photo=pb, caption=build_caption(fake), parse_mode=ParseMode.HTML, reply_markup=build_keyboard(fake))
+        else:
+            await context.bot.send_photo(chat_id=CHANNEL_ID, photo=test_image, caption=build_caption(fake), parse_mode=ParseMode.HTML, reply_markup=build_keyboard(fake))
+        tg_ok = True
+    except Exception as e: print(f"⚠️ Test TG : {e}", flush=True)
+    test_img_url = test_image
+    if composite:
+        test_img_url = save_deal_image_to_disk(fake["id"], composite) or test_image
+    fb_ok = publish_to_facebook(fake, test_img_url) if (FB_PAGE_ID and FB_PAGE_TOKEN) else False
+    ig_ok = publish_to_instagram(fake, test_img_url) if (IG_USER_ID and IG_ACCESS_TOKEN) else False
+    report = f"📊 <b>Résultat du test complet</b>\n\n📢 Telegram : {'✅' if tg_ok else '❌'}\n📘 Facebook : {'✅' if fb_ok else '❌'}\n📸 Instagram : {'✅' if ig_ok else '❌'}"
+    await update.message.reply_text(report, parse_mode=ParseMode.HTML)
+
+# ---------- CALLBACKS ----------
+async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    try:
+        await query.answer()
+    except Exception as e:
+        print(f"⚠️ query.answer ignoré : {e}", flush=True)
+    data = query.data
+    if not data: return
+    if data == "story_done":
+        try: await query.message.delete()
+        except Exception: pass
+        return
+    if ":" not in data: return
+    action, uid = data.split(":", 1)
+    pending = db_get_pending_deal(uid)
+    if not pending:
+        try: await query.message.delete()
+        except Exception: pass
+        return
+    deal = pending["deal"]; is_urg = pending["is_urgent"]
+    if action == "pub":
+        image = deal.get("image_url") or get_amazon_og_image(deal["amazon_url"], asin=deal.get("asin", ""))
+        deal["published_at"] = paris_now().replace(tzinfo=None)
+        composite = create_deal_image(image, deal, is_deal_of_day=is_urg) if image else None
+        final_bytes = composite
+        image_public_url = image
+        if final_bytes:
+            url_saved = save_deal_image_to_disk(deal["id"], final_bytes)
+            if url_saved:
+                image_public_url = url_saved
+                print(f"🖼️ Image sauvegardée : {url_saved}", flush=True)
+        caption = build_caption(deal)
+        try:
+            if final_bytes:
+                pb = io.BytesIO(final_bytes); pb.name = "deal.png"
+                await context.bot.send_photo(chat_id=CHANNEL_ID, photo=pb, caption=caption, parse_mode=ParseMode.HTML, reply_markup=build_keyboard(deal))
+            elif image:
+                await context.bot.send_photo(chat_id=CHANNEL_ID, photo=image, caption=caption, parse_mode=ParseMode.HTML, reply_markup=build_keyboard(deal))
+            else:
+                await context.bot.send_message(chat_id=CHANNEL_ID, text=caption, parse_mode=ParseMode.HTML, reply_markup=build_keyboard(deal))
+
+            ig_ok = publish_to_instagram(deal, image_public_url) if (IG_USER_ID and IG_ACCESS_TOKEN and image_public_url) else False
+            fb_ok = publish_to_facebook(deal, image_public_url) if (FB_PAGE_ID and FB_PAGE_TOKEN and image_public_url) else False
+            db_save_published(deal, image_public_url)
+            db_inc_stat(is_urg)
+            db_remove_pending(uid); PENDING.pop(uid, None)
+            if not is_urg:
+                s, _ = db_get_today_stats()
+                if s >= QUOTA_MAX_STANDARD:
+                    await context.bot.send_message(chat_id=MOD_GROUP_ID, text=f"🎉 <b>Félicitations !</b>\n\nVous avez publié {s} deals aujourd'hui. Quota atteint, reprise demain à 8h.", parse_mode=ParseMode.HTML)
+            try: await query.message.delete()
+            except Exception: pass
+            msg = "✅ Publié sur Telegram + mini-site"
+            if IG_USER_ID and IG_ACCESS_TOKEN: msg += " + Instagram ✅" if ig_ok else " (Instagram ❌)"
+            if FB_PAGE_ID and FB_PAGE_TOKEN: msg += " + Facebook ✅" if fb_ok else " (Facebook ❌)"
+            await context.bot.send_message(chat_id=MOD_GROUP_ID, text=msg)
+
+            if IG_USER_ID and IG_ACCESS_TOKEN and ig_ok:
+                story_lines = [f"🔥 {deal['title'][:60]}"]
+                if deal.get("price"):
+                    if deal.get("old_price"):
+                        story_lines.append(f"💰 {deal['price']} € au lieu de {deal['old_price']} €")
+                    else:
+                        story_lines.append(f"💰 {deal['price']} €")
+                if deal.get("discount"):
+                    story_lines.append(f"📉 -{deal['discount']}%")
+                story_lines.append("")
+                story_lines.append("👇 Lien dans la story")
+                story_text = "\n".join(story_lines)
+                story_caption = (
+                    f"📸 <b>Story Instagram à publier</b>\n\n"
+                    f"📝 <b>Texte à copier :</b>\n<code>{html.escape(story_text)}</code>\n\n"
+                    f"🔗 <b>Lien Amazon (appui long = copier) :</b>\n<code>{deal['affiliate_url']}</code>\n\n"
+                    f"👉 <b>Étapes :</b>\n"
+                    f"1. Récupère l'image composite depuis le post @FlashDealFr (appui long → Enregistrer)\n"
+                    f"2. Ouvre Instagram → Créer une Story → sélectionne l'image\n"
+                    f"3. Ajoute l'autocollant Lien → colle le lien ci-dessus\n"
+                    f"4. Ajoute le texte ci-dessus\n"
+                    f"5. Publie\n\n"
+                    f"Quand c'est fait, clique sur 🎯 pour supprimer ce message."
+                )
+                story_keyboard = InlineKeyboardMarkup([
+                    [InlineKeyboardButton("🎯 Story publiée", callback_data="story_done")],
+                ])
+                try:
+                    await context.bot.send_message(chat_id=MOD_GROUP_ID, text=story_caption, parse_mode=ParseMode.HTML, reply_markup=story_keyboard)
+                except Exception as e:
+                    print(f"⚠️ envoi story memo : {e}", flush=True)
+        except Exception as e: await query.message.reply_text(f"❌ Erreur : {e}")
+    elif action == "rej":
+        db_remove_pending(uid); PENDING.pop(uid, None)
+        try: await query.message.delete()
+        except Exception: pass
+
+# ---------- MESSAGE DE BIENVENUE ----------
+WELCOME_TEXT = (
+    "👋 <b>Bienvenue sur FlashDeal !</b>\n\n"
+    "⚡ Les meilleurs bons plans Amazon France, vérifiés chaque jour.\n\n"
+    "🏠 Maison • 🍳 Cuisine • 💄 Beauté • 🎨 Déco\n\n"
+    "📅 Chaque jour :\n"
+    "✅ Deals vérifiés à la main\n"
+    "💰 Prix en temps réel\n"
+    "📌 Liens affiliés Amazon\n\n"
+    "🌐 Tous nos deals : " + SITE_URL + "\n"
+    "📸 Instagram : @flashdeal.officiel\n"
+    "📢 Telegram : @FlashDealFr\n\n"
+    "🔔 Active les notifications pour ne rater aucun deal !"
+)
+
+async def on_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    try:
+        cm = update.chat_member
+        if not cm: return
+        old_status = cm.old_chat_member.status
+        new_status = cm.new_chat_member.status
+        user = cm.new_chat_member.user
+        if user.is_bot: return
+        if old_status in ("left", "kicked") and new_status == "member":
+            try:
+                await context.bot.send_message(chat_id=user.id, text=WELCOME_TEXT, parse_mode=ParseMode.HTML)
+                print(f"👋 Bienvenue DM envoyé à {user.first_name} ({user.id})", flush=True)
+            except Exception as e:
+                if "Forbidden" in str(e) or "can't initiate" in str(e).lower():
+                    print(f"ℹ️ Bienvenue DM ignoré pour {user.id} (n'a pas /start le bot)", flush=True)
+                else:
+                    print(f"⚠️ Bienvenue DM échoué pour {user.id} : {e}", flush=True)
+    except Exception as e:
+        print(f"⚠️ on_chat_member : {e}", flush=True)
+
+# ---------- JOBS ----------
+async def auto_scan_job(context: ContextTypes.DEFAULT_TYPE):
+    global _scan_running, _scan_started_at
+    print("⏰ AUTO-SCAN démarré", flush=True)
+    if _scan_running and (time.time() - _scan_started_at) < SCAN_LOCK_TIMEOUT_SEC:
+        print("⏭️ Scan déjà en cours, on saute cet auto-scan", flush=True)
+        return
+    _scan_running = True
+    _scan_started_at = time.time()
+    try:
+        stats = new_scan_stats()
+        deals = await _run_scan_async(stats)
+        rr = stats["reject_reasons"]
+        print(f"→ {len(deals)} deal(s) niche trouvé(s) sur {len(RSS_URLS)} flux (blacklist={rr['blacklisted']}, niche={rr['no_niche_kw']}, prix={rr['no_price']}, desc={stats['old_price_from_desc']}, absurde={rr['absurd_old_price']}, remise_trop_faible={rr['discount_lt_9']})", flush=True)
+        for deal in deals[:15]: await send_deal_to_moderation(context, deal)
+    except Exception as e: print(f"❌ auto-scan : {e}", flush=True)
+    finally:
+        _scan_running = False
+        _scan_started_at = 0.0
+
+async def flush_night_deals(context: ContextTypes.DEFAULT_TYPE):
+    conn = db_connect()
+    if not conn: return
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT uid, deal_data FROM pending_deals WHERE uid LIKE 'night-%'")
+            rows = cur.fetchall()
+        for uid, deal_data in rows:
+            deal = deal_data if isinstance(deal_data, dict) else json.loads(deal_data)
+            keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("✅ Publier", callback_data=f"pub:{uid}"), InlineKeyboardButton("❌ Rejeter", callback_data=f"rej:{uid}")]])
+            caption = "⚡ <b>DEAL URGENT (nuit)</b>\n\n" + build_caption(deal)
+            image = deal.get("image_url") or get_amazon_og_image(deal["amazon_url"], asin=deal.get("asin", ""))
+            try:
+                if image:
+                    msg = await context.bot.send_photo(chat_id=MOD_GROUP_ID, photo=image, caption=caption, parse_mode=ParseMode.HTML, reply_markup=keyboard)
+                else:
+                    msg = await context.bot.send_message(chat_id=MOD_GROUP_ID, text=caption, parse_mode=ParseMode.HTML, reply_markup=keyboard)
+                db_update_pending_msg(uid, msg.message_id)
+            except Exception as e: print(f"⚠️ flush night : {e}", flush=True)
+    finally: conn.close()
+
+async def expire_job(context: ContextTypes.DEFAULT_TYPE):
+    expired = db_get_expired_pending()
+    for item in expired:
+        uid = item["uid"]; msg_id = item["message_id"]
+        if msg_id:
+            try: await context.bot.edit_message_caption(chat_id=MOD_GROUP_ID, message_id=msg_id, caption="⏰ <b>Deal expiré</b> (plus de 4h sans validation)", parse_mode=ParseMode.HTML)
+            except Exception: pass
+        db_remove_pending(uid); PENDING.pop(uid, None)
+    if expired: print(f"⏰ {len(expired)} deal(s) expiré(s)", flush=True)
+    _cleanup_old_images()
+
+async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
+    s, _ = db_get_today_stats()
+    if s < QUOTA_MIN_STANDARD:
+        remaining = QUOTA_MIN_STANDARD - s
+        await context.bot.send_message(chat_id=MOD_GROUP_ID, text=f"⚠️ <b>Rappel</b>\n\nSeulement {s} deal(s) publié(s) aujourd'hui. Objectif : {QUOTA_MIN_STANDARD}. Il manque {remaining} deal(s).", parse_mode=ParseMode.HTML)
+        deals = await _run_scan_async(new_scan_stats())
+        for deal in deals[:3]: await send_deal_to_moderation(context, deal)
+
+async def telegram_error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
+    err = context.error
+    if err and "Conflict" in str(err):
+        print(f"⚠️ Conflit Telegram : {err}", flush=True)
+        return
+    logger.exception("Erreur PTB non gérée (update=%s) : %s", update, err)
+
+# ---------- MAIN (WEBHOOK) ----------
+async def _run_webhook_app(app):
+    global _ptb_app, _ptb_loop
+    _ptb_app = app
+    _ptb_loop = asyncio.get_running_loop()
+
+    await app.initialize()
+    await app.bot.set_webhook(
+        url=WEBHOOK_URL,
+        secret_token=WEBHOOK_SECRET or None,
+        drop_pending_updates=True,
+        allowed_updates=Update.ALL_TYPES,
+    )
+    print(f"🪝 Webhook Telegram enregistré : {WEBHOOK_URL}", flush=True)
+
+    await app.start()
+    if app.updater and app.updater.running:
+        await app.updater.stop()
+        print("🛑 Updater polling arrêté (mode webhook custom actif)", flush=True)
+
+    try:
+        while True:
+            await asyncio.sleep(3600)
+    finally:
+        await app.stop()
+        await app.shutdown()
+
+
+def main():
+    os.makedirs(DEAL_IMAGES_DIR, exist_ok=True)
+    threading.Thread(target=run_health_server, daemon=True).start()
+    cld_ok = init_cloudinary()
+    print(f"🤖 FlashDeal v1.4.17 (Webhook) en écoute... (curl_cffi: {'✅' if HAS_CURL_CFFI else '❌ fallback requests'})", flush=True)
+    print(f"☁️ Cloudinary : {'✅ ' + CLOUDINARY_CLOUD_NAME if cld_ok else '❌ non configuré (repli /tmp)'}", flush=True)
+    print(f"⚡ Optimisations : max {MAX_ITEMS_PER_FEED} items/flux, seuil {MIN_DISCOUNT_PCT}%, scan x{SCAN_CONCURRENCY}, source Dealabs + fallback description", flush=True)
+    db_init()
+    ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
+    fb_ok = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
+    print(f"📸 Instagram : {ig_ok}", flush=True)
+    print(f"📘 Facebook : {fb_ok}", flush=True)
+    print(f"📡 {len(RSS_URLS)} flux RSS configurés", flush=True)
+
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    request = HTTPXRequest(read_timeout=30.0, write_timeout=30.0, connect_timeout=15.0)
+    app = ApplicationBuilder().token(TOKEN).request(request).build()
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("help", help_cmd))
+    app.add_handler(CommandHandler("diag_price", diag_price_cmd))
+    app.add_handler(CommandHandler("reset_scan", reset_scan_cmd))
+    app.add_handler(CommandHandler("stats", stats_cmd))
+    app.add_handler(CommandHandler("scan", scan_cmd))
+    app.add_handler(CommandHandler("test", test_cmd))
+    app.add_handler(CommandHandler("cancel", cancel_cmd))
+    app.add_handler(CallbackQueryHandler(on_callback))
+    app.add_handler(ChatMemberHandler(on_chat_member, ChatMemberHandler.CHAT_MEMBER))
+    app.add_error_handler(telegram_error_handler)
+
+    if app.job_queue:
+        app.job_queue.run_repeating(auto_scan_job, interval=SCAN_INTERVAL, first=10)
+        app.job_queue.run_repeating(expire_job, interval=900, first=60)
+        reminder_time = dtime(hour=REMINDER_HOUR, minute=0, second=0, tzinfo=PARIS_TZ)
+        flush_time    = dtime(hour=8, minute=0, second=0, tzinfo=PARIS_TZ)
+        app.job_queue.run_daily(reminder_job, time=reminder_time, name="reminder_paris")
+        app.job_queue.run_daily(flush_night_deals, time=flush_time, name="flush_night_paris")
+        print(f"⏰ Jobs programmés (reminder {REMINDER_HOUR}h Paris, flush 08h Paris)", flush=True)
+    else:
+        print("⚠️ job_queue indisponible — installe python-telegram-bot[job-queue]", flush=True)
+
+    loop.run_until_complete(_run_webhook_app(app))
+
+
+if __name__ == "__main__":
+    main()
