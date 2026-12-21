@@ -84,7 +84,7 @@ BANNER_URL = "https://raw.githubusercontent.com/blackcroco/flashdeal-bot/main/Ba
 
 DEAL_IMAGES_DIR = "/tmp/deal_images"
 
-# ---------- OPTIMISATIONS v1.4.17-webhook ----------
+# ---------- OPTIMISATIONS v1.4.19-webhook ----------
 MAX_ITEMS_PER_FEED = 40
 MAX_ITEMS_CAMELCAMEL = 20
 FETCH_TIMEOUT = 6
@@ -409,10 +409,12 @@ def humanize_age(dt) -> str:
 
 def deal_score(deal: dict) -> tuple[str, str]:
     d = deal.get("discount")
-    if d and d >= 50: return ("🚨", "VENTE FLASH")
-    if d and d >= 30: return ("💥", "TOP DEAL")
-    if d and d >= 15: return ("🔥", "GROSSE PROMO")
-    if d and d >= 5:  return ("⚡", "BON PLAN")
+    if not d or not deal.get("old_price"):
+        return ("🔥", "BON PLAN")
+    if d >= 50: return ("🚨", "VENTE FLASH")
+    if d >= 30: return ("💥", "TOP DEAL")
+    if d >= 15: return ("🔥", "GROSSE PROMO")
+    if d >= 5:  return ("⚡", "BON PLAN")
     return ("⚠️", "PRIX CASSÉ")
 
 def deal_category(deal: dict) -> str:
@@ -822,7 +824,7 @@ def create_deal_image(amazon_image_url: str, deal: dict, remaining_str: str = ""
             draw.text((px_price + 3, py_price + 4), price_text, font=f_price, fill=(200, 180, 180))
             draw.text((px_price, py_price), price_text, font=f_price, fill=(220, 38, 38))
 
-        if discount:
+        if discount and old_price:
             disc_text = f"-{discount}%"
             size_disc = 42
             f_disc = _get_font(size_disc, bold=True)
@@ -900,7 +902,7 @@ def build_social_caption(deal: dict, platform: str = "instagram") -> str:
     if deal.get("old_price"):
         lines.append(f"Prix habituel : {deal['old_price']} €")
     if deal.get("price"): lines.append(f"💰 {deal['price']} €")
-    if deal.get("discount"): lines.append(f"📉 -{deal['discount']}%")
+    if deal.get("discount") and deal.get("old_price"): lines.append(f"📉 -{deal['discount']}%")
     if deal.get("old_price") and deal.get("price"):
         try:
             econ = float(deal["old_price"].replace(",", ".")) - float(deal["price"].replace(",", "."))
@@ -924,8 +926,7 @@ def build_social_caption(deal: dict, platform: str = "instagram") -> str:
     lines.append("")
     lines.append(get_hashtags(deal["title"], category))
     return "\n".join(lines)
-
-def publish_to_instagram(deal: dict, image_url: str | None) -> bool:
+    def publish_to_instagram(deal: dict, image_url: str | None) -> bool:
     if not IG_USER_ID or not IG_ACCESS_TOKEN: return False
     if not image_url: return False
     caption = build_social_caption(deal, platform="instagram")
@@ -1597,10 +1598,8 @@ def extract_amazon_link(entry, scrape_fallback: bool = True, stats: dict | None 
     return None
 
 def extract_prices_from_text(text: str) -> tuple[str | None, str | None]:
-    """v1.4.17 : accepte €, euros, euro, EUR, eur."""
     if not text: return None, None
     decoded = html.unescape(text)
-
     old_price = None
     try:
         soup = BeautifulSoup(decoded, "html.parser")
@@ -1608,7 +1607,6 @@ def extract_prices_from_text(text: str) -> tuple[str | None, str | None]:
             m = re.search(r"(\d+(?:[.,]\d{2})?)\s*(?:€|euros?|EUR|eur)\b", tag.get_text(" "), re.IGNORECASE)
             if m: old_price = m.group(1).replace(".", ","); break
     except Exception: pass
-
     if not old_price:
         patterns = [
             r"(?:au lieu de|Prix\s+(?:habituel|original|de\s+référence|barré)|avant|initialement|normalement|prix\s+barré)\s*[:\s]\s*(\d+(?:[.,]\d{2})?)\s*(?:€|euros?|EUR|eur)\b",
@@ -1620,10 +1618,8 @@ def extract_prices_from_text(text: str) -> tuple[str | None, str | None]:
             if m:
                 old_price = m.group(1).replace(".", ",")
                 break
-
     prices = re.findall(r"(\d+(?:[.,]\d{2})?)\s*(?:€|euros?|EUR|eur)\b", decoded, re.IGNORECASE)
     prices = [p.replace(".", ",") for p in prices]
-
     if old_price and prices:
         for p in prices:
             if p != old_price: return old_price, p
@@ -1637,18 +1633,13 @@ def extract_prices_from_text(text: str) -> tuple[str | None, str | None]:
     return None, None
 
 def _extract_prices_from_dealabs_desc(description: str) -> tuple[str | None, str | None]:
-    """v1.4.17 : extrait (old, new) de la description HTML Dealabs.
-    Gère : 'X euros au lieu de Y euros', 'au lieu de Y €', 'avant Y €'."""
     if not description: return None, None
     decoded = html.unescape(description)
-    # Retirer les balises pour simplifier les regex
     try:
         text_only = BeautifulSoup(decoded, "html.parser").get_text(" ")
     except Exception:
         text_only = re.sub(r"<[^>]+>", " ", decoded)
     text_only = re.sub(r"\s+", " ", text_only)
-
-    # Patterns "X euros au lieu de Y euros" (le plus courant chez Dealabs)
     m = re.search(
         r"(\d+(?:[.,]\d{2})?)\s*(?:€|euros?|EUR|eur)\s+au lieu\s+de\s+(\d+(?:[.,]\d{2})?)\s*(?:€|euros?|EUR|eur)",
         text_only, re.IGNORECASE
@@ -1657,8 +1648,6 @@ def _extract_prices_from_dealabs_desc(description: str) -> tuple[str | None, str
         new_p = m.group(1).replace(".", ",")
         old_p = m.group(2).replace(".", ",")
         return old_p, new_p
-
-    # "au lieu de Y euros"
     m = re.search(
         r"au lieu\s+de\s+(\d+(?:[.,]\d{2})?)\s*(?:€|euros?|EUR|eur)",
         text_only, re.IGNORECASE
@@ -1666,8 +1655,6 @@ def _extract_prices_from_dealabs_desc(description: str) -> tuple[str | None, str
     if m:
         old_p = m.group(1).replace(".", ",")
         return old_p, None
-
-    # "avant Y €" / "initialement Y €"
     m = re.search(
         r"(?:avant|initialement|normalement|prix\s+habituel(?:lement)?)\s*[:\s]\s*(\d+(?:[.,]\d{2})?)\s*(?:€|euros?|EUR|eur)",
         text_only, re.IGNORECASE
@@ -1675,7 +1662,6 @@ def _extract_prices_from_dealabs_desc(description: str) -> tuple[str | None, str
     if m:
         old_p = m.group(1).replace(".", ",")
         return old_p, None
-
     return None, None
 
 def extract_prices_camelcamel(title: str) -> tuple[str | None, str | None, int | None]:
@@ -1842,13 +1828,11 @@ def matches_niche(deal: dict, stats: dict | None = None) -> bool:
     if not deal.get("price"):
         if reasons is not None: reasons["no_price"] += 1
         return False
-    if not deal.get("old_price") or deal.get("discount") is None:
-        if reasons is not None: reasons["missing_old_price"] += 1
-        return False
+    # v1.4.19 : on accepte les deals sans old_price (affichage sans remise)
     try:
-        o = float(deal["old_price"].replace(",", "."))
+        o = float(deal["old_price"].replace(",", ".")) if deal.get("old_price") else None
         n = float(deal["price"].replace(",", "."))
-        if n <= 0 or o <= 0:
+        if n <= 0:
             if reasons is not None: reasons["no_price"] += 1
             return False
         if n < MIN_PRICE_EUR:
@@ -1857,29 +1841,31 @@ def matches_niche(deal: dict, stats: dict | None = None) -> bool:
         if n > MAX_PRICE_EUR:
             if reasons is not None: reasons["price_too_high"] += 1
             return False
-        if o < n:
-            if reasons is not None: reasons["old_lt_new"] += 1
-            return False
-        ratio = o / n
-        if ratio > OLD_PRICE_RATIO_MAX:
-            if reasons is not None: reasons["absurd_old_price"] += 1
-            return False
+        if o is not None and o > 0:
+            if o < n:
+                if reasons is not None: reasons["old_lt_new"] += 1
+                return False
+            ratio = o / n
+            if ratio > OLD_PRICE_RATIO_MAX:
+                if reasons is not None: reasons["absurd_old_price"] += 1
+                return False
     except ValueError:
         if reasons is not None: reasons["no_price"] += 1
         return False
     discount = deal.get("discount") or 0
-    if discount < MIN_DISCOUNT_PCT:
-        if reasons is not None: reasons["discount_lt_9"] += 1
-        return False
-    if discount > MAX_DISCOUNT_PCT:
-        if reasons is not None: reasons["discount_gt_90"] += 1
-        return False
+    if discount and deal.get("old_price"):
+        if discount < MIN_DISCOUNT_PCT:
+            if reasons is not None: reasons["discount_lt_9"] += 1
+            return False
+        if discount > MAX_DISCOUNT_PCT:
+            if reasons is not None: reasons["discount_gt_90"] += 1
+            return False
     return True
 
 def is_urgent(deal: dict) -> bool:
     title = deal.get("title", "").lower()
     if any(kw in title for kw in URGENT_KEYWORDS): return True
-    if deal.get("discount") and deal["discount"] >= 50: return True
+    if deal.get("discount") and deal["discount"] >= 50 and deal.get("old_price"): return True
     return False
 
 def in_slot() -> bool:
@@ -1896,7 +1882,7 @@ def build_caption(deal: dict) -> str:
     lines = [f"{emoji} <b>{title}</b> [{label}]", ""]
     if deal.get("old_price"): lines.append(f"<s>{deal['old_price']} €</s>")
     if deal.get("price"): lines.append(f"💰 <b>{deal['price']} €</b>")
-    if deal.get("discount"): lines.append(f"📉 <b>-{deal['discount']}%</b>")
+    if deal.get("discount") and deal.get("old_price"): lines.append(f"📉 <b>-{deal['discount']}%</b>")
     if deal.get("old_price") and deal.get("price"):
         try:
             econ = float(deal["old_price"].replace(",", ".")) - float(deal["price"].replace(",", "."))
@@ -1950,7 +1936,6 @@ def parse_feed(url: str, stats: dict | None = None) -> list[dict]:
                 stats["no_amazon"] += 1
                 stats["prefiltered"] += 1
             continue
-        
         amazon_url = extract_amazon_link(entry, scrape_fallback=(not is_camel), stats=stats)
         if not amazon_url:
             if stats is not None: stats["no_amazon"] += 1
@@ -1971,7 +1956,6 @@ def parse_feed(url: str, stats: dict | None = None) -> list[dict]:
         old_p = None
         new_p = None
         discount_pct = None
-
         if is_camel:
             cc_old, cc_new, cc_disc = extract_prices_camelcamel(raw_title)
             if cc_old: old_p = cc_old
@@ -1979,11 +1963,9 @@ def parse_feed(url: str, stats: dict | None = None) -> list[dict]:
             if cc_disc is not None: discount_pct = cc_disc
             title = clean_camelcamel_title(raw_title)
         else:
-            # 1) Prix dans titre + summary (rapide)
             fp_old, fp_new = extract_prices_from_text(f"{raw_title} {summary_text}")
             if fp_old: old_p = fp_old
             if fp_new: new_p = fp_new
-            # 2) Compléments pepper_merchant
             try:
                 merchants = entry.get("pepper_merchant")
                 m0 = merchants[0] if isinstance(merchants, list) and merchants else (merchants if isinstance(merchants, dict) else None)
@@ -1998,7 +1980,6 @@ def parse_feed(url: str, stats: dict | None = None) -> list[dict]:
                                 old_p = op.replace(".", ",")
                                 break
             except Exception: pass
-            # 3) Fallback v1.4.17 : si old_p manquant, chercher dans la description complète
             if not old_p and description:
                 desc_old, desc_new = _extract_prices_from_dealabs_desc(description)
                 if desc_old:
@@ -2006,7 +1987,6 @@ def parse_feed(url: str, stats: dict | None = None) -> list[dict]:
                     if stats is not None: stats["old_price_from_desc"] += 1
                 if desc_new and not new_p:
                     new_p = desc_new
-
         discount = discount_pct
         if discount is None and old_p and new_p:
             try:
@@ -2015,9 +1995,7 @@ def parse_feed(url: str, stats: dict | None = None) -> list[dict]:
                 if o > n and o > 0:
                     discount = round((1 - n / o) * 100)
             except ValueError: pass
-
         image_url = get_amazon_og_image(amazon_url, asin=asin) or get_entry_image(entry)
-
         deal = {
             "id": deal_id,
             "title": title,
@@ -2039,7 +2017,6 @@ def parse_feed(url: str, stats: dict | None = None) -> list[dict]:
 def parse_all_feeds(stats: dict | None = None) -> list[dict]:
     all_deals = []
     seen_ids = set()
-
     async def _scan_one(url: str, sem: asyncio.Semaphore):
         async with sem:
             try:
@@ -2056,12 +2033,10 @@ def parse_all_feeds(stats: dict | None = None) -> list[dict]:
                 if stats is not None: stats["flux_error"].append(f"{url} ({e})")
                 print(f"⚠️ Erreur flux {url} : {e}", flush=True)
                 return []
-
     async def _run():
         sem = asyncio.Semaphore(SCAN_CONCURRENCY)
         tasks = [_scan_one(url, sem) for url in RSS_URLS]
         return await asyncio.gather(*tasks, return_exceptions=True)
-
     try:
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
@@ -2070,10 +2045,8 @@ def parse_all_feeds(stats: dict | None = None) -> list[dict]:
     except Exception as e:
         print(f"⚠️ Erreur scan parallèle : {e}", flush=True)
         results = []
-
     if stats is not None and stats["flux_empty"]:
         print(f"⚠️ {len(stats['flux_empty'])} flux vide(s) : {', '.join(u.split('bn=')[-1].split('&')[0] if 'bn=' in u else u for u in stats['flux_empty'])}", flush=True)
-
     for res in results:
         if isinstance(res, list):
             for d in res:
@@ -2114,14 +2087,14 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     cld_status = "✅" if _cloudinary_ready else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v1.4.17 (Webhook)</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v1.4.19 (Webhook)</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"☁️ Cloudinary : {cld_status}\n"
         f"📸 Instagram : {ig_status}\n"
         f"📘 Facebook : {fb_status}\n"
         f"📡 Sources : {len(RSS_URLS)} flux\n"
-        f"🗂️ Prix : Dealabs (filtre anti-abus + fallback description)\n\n"
+        f"🗂️ Prix : Dealabs (fallback description + sans remise autorisé)\n\n"
         f"/scan — scanner maintenant\n/reset_scan — débloquer le scan\n/diag_price &lt;ASIN|URL&gt; — tester Amazon (safe, hors pipeline)\n/stats — statistiques clics\n/test — test complet (⚠️ publie partout)\n/cancel — vider la file\n/help — aide",
         parse_mode=ParseMode.HTML)
 
@@ -2134,7 +2107,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/stats — statistiques des clics (admin uniquement)\n"
         "/test — test complet sur Telegram + Facebook + Instagram (⚠️ publie partout)\n"
         "/cancel — vide la file d'attente\n\n"
-        f"🤖 <b>v1.4.17</b> : prix Dealabs + fallback description (euros), pré-filtre assoupli, seuil {MIN_DISCOUNT_PCT}%, {MAX_ITEMS_PER_FEED} items/flux, filtre anti-abus",
+        f"🤖 <b>v1.4.19</b> : prix Dealabs + fallback description, deals sans remise autorisés (affichage honnête), pré-filtre assoupli, seuil {MIN_DISCOUNT_PCT}%, {MAX_ITEMS_PER_FEED} items/flux, filtre anti-abus",
         parse_mode=ParseMode.HTML)
 
 async def diag_price_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -2167,7 +2140,7 @@ async def diag_price_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"🏷️ Prix barré scrapé : <b>{old_p or '❌ None'}</b>",
             f"🖼️ Image : {'✅' if img else '❌'}",
             "",
-            "ℹ️ <i>Note : le scraper Amazon n'est plus utilisé dans le pipeline (v1.4.17 = Dealabs). Cette commande est juste un outil de vérification manuelle.</i>",
+            "ℹ️ <i>Note : le scraper Amazon n'est plus utilisé dans le pipeline (v1.4.19 = Dealabs). Cette commande est juste un outil de vérification manuelle.</i>",
         ]
         if new_p and old_p:
             try:
@@ -2222,7 +2195,7 @@ async def scan_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         deals = await _run_scan_async(stats)
         rr = stats["reject_reasons"]
         diag_lines = [
-            f"📊 <b>Diagnostic scan v1.4.17</b>\n",
+            f"📊 <b>Diagnostic scan v1.4.19</b>\n",
             f"📥 Entrées RSS lues : {stats['total']}",
             f"🔗 Sans lien Amazon : {stats['no_amazon']}",
             f"↪️ Liens résolus : {stats['resolved_redirects']}",
@@ -2358,7 +2331,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                         story_lines.append(f"💰 {deal['price']} € au lieu de {deal['old_price']} €")
                     else:
                         story_lines.append(f"💰 {deal['price']} €")
-                if deal.get("discount"):
+                if deal.get("discount") and deal.get("old_price"):
                     story_lines.append(f"📉 -{deal['discount']}%")
                 story_lines.append("")
                 story_lines.append("👇 Lien dans la story")
@@ -2522,9 +2495,9 @@ def main():
     os.makedirs(DEAL_IMAGES_DIR, exist_ok=True)
     threading.Thread(target=run_health_server, daemon=True).start()
     cld_ok = init_cloudinary()
-    print(f"🤖 FlashDeal v1.4.17 (Webhook) en écoute... (curl_cffi: {'✅' if HAS_CURL_CFFI else '❌ fallback requests'})", flush=True)
+    print(f"🤖 FlashDeal v1.4.19 (Webhook) en écoute... (curl_cffi: {'✅' if HAS_CURL_CFFI else '❌ fallback requests'})", flush=True)
     print(f"☁️ Cloudinary : {'✅ ' + CLOUDINARY_CLOUD_NAME if cld_ok else '❌ non configuré (repli /tmp)'}", flush=True)
-    print(f"⚡ Optimisations : max {MAX_ITEMS_PER_FEED} items/flux, seuil {MIN_DISCOUNT_PCT}%, scan x{SCAN_CONCURRENCY}, source Dealabs + fallback description", flush=True)
+    print(f"⚡ Optimisations : max {MAX_ITEMS_PER_FEED} items/flux, seuil {MIN_DISCOUNT_PCT}%, scan x{SCAN_CONCURRENCY}, source Dealabs + fallback description + sans remise autorisé", flush=True)
     db_init()
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_ok = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
