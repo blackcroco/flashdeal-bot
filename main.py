@@ -83,7 +83,7 @@ BANNER_URL = "https://raw.githubusercontent.com/blackcroco/flashdeal-bot/main/Ba
 
 DEAL_IMAGES_DIR = "/tmp/deal_images"
 
-# ---------- OPTIMISATIONS v1.4.6-webhook ----------
+# ---------- OPTIMISATIONS v1.4.7-webhook ----------
 MAX_ITEMS_PER_FEED = 25
 MAX_ITEMS_CAMELCAMEL = 20
 FETCH_TIMEOUT = 6
@@ -319,6 +319,7 @@ def new_scan_stats() -> dict:
             "no_price": 0,
             "missing_old_price": 0,
             "discount_lt_10": 0,
+            "absurd_old_price": 0,
         },
     }
 
@@ -1558,8 +1559,11 @@ def extract_amazon_link(entry, scrape_fallback: bool = True, stats: dict | None 
     return None
 
 def extract_prices_from_text(text: str) -> tuple[str | None, str | None]:
+    """v1.4.7 : ne prend old_price QUE sur marqueurs explicites, pas prices[0]/prices[1] aveuglément."""
     if not text: return None, None
     decoded = html.unescape(text)
+
+    # 1) Balises HTML <del>/<s>/<strike>
     old_price = None
     try:
         soup = BeautifulSoup(decoded, "html.parser")
@@ -1567,28 +1571,51 @@ def extract_prices_from_text(text: str) -> tuple[str | None, str | None]:
             m = re.search(r"(\d+(?:[.,]\d{2})?)\s*€", tag.get_text(" "))
             if m: old_price = m.group(1).replace(".", ","); break
     except Exception: pass
+
+    # 2) Marqueurs texte explicites (Dealabs : "au lieu de", "Prix habituel", etc.)
+    if not old_price:
+        patterns = [
+            r"(?:au lieu de|Prix\s+(?:habituel|original|de\s+référence|barré)|avant|initialement|normalement|prix\s+barré)\s*[:\s]\s*(\d+(?:[.,]\d{2})?)\s*€",
+            r"(\d+(?:[.,]\d{2})?)\s*€\s*(?:au lieu de|au lieu|avant|initialement)",
+        ]
+        for pat in patterns:
+            m = re.search(pat, decoded, re.IGNORECASE)
+            if m:
+                old_price = m.group(1).replace(".", ",")
+                break
+
+    # 3) Prix actuel : on prend le premier prix en € (ou le plus petit si plusieurs)
     prices = re.findall(r"(\d+(?:[.,]\d{2})?)\s*€", decoded)
     prices = [p.replace(".", ",") for p in prices]
+
     if old_price and prices:
         for p in prices:
             if p != old_price: return old_price, p
         return old_price, old_price
-    if len(prices) >= 2: return prices[0], prices[1]
-    if len(prices) == 1: return None, prices[0]
+    if prices:
+        try:
+            new_p = min(prices, key=lambda x: float(x.replace(",", ".")))
+        except ValueError:
+            new_p = prices[0]
+        return None, new_p
     return None, None
 
 def extract_old_price_dealabs(desc_html: str, title: str, price_actuel: str | None) -> str | None:
+    """v1.4.7 : extraction stricte — plus de calcul depuis un % (source des faux prix barrés)."""
     if not desc_html:
         return None
     text = re.sub(r"<[^>]+>", " ", html.unescape(desc_html))
     text = re.sub(r"\s+", " ", text)
 
+    # 1) "Prix habituel : 199,99 €" / "Prix original : 349,00 €"
     m = re.search(r"Prix\s+(?:habituel|original|de\s+référence|barré)\s*[:\s]\s*(\d+(?:[.,]\d{2})?)\s*€", text, re.IGNORECASE)
     if m: return m.group(1).replace(".", ",")
 
+    # 2) "au lieu de 199,99 €" / "avant 199,99 €"
     m = re.search(r"(?:au lieu de|avant|initialement|normalement)\s*(\d+(?:[.,]\d{2})?)\s*€", text, re.IGNORECASE)
     if m: return m.group(1).replace(".", ",")
 
+    # 3) "économisez 110 €" → calcul old_price = prix actuel + économie (fiable)
     m = re.search(r"(?:économisez|economisez|vous\s+économisez)\s*(\d+(?:[.,]\d{2})?)\s*€", text, re.IGNORECASE)
     if m and price_actuel:
         try:
@@ -1597,17 +1624,8 @@ def extract_old_price_dealabs(desc_html: str, title: str, price_actuel: str | No
             return f"{new_p + econ:.2f}".replace(".", ",")
         except ValueError: pass
 
-    m = re.search(r"soit\s+-\s*(\d{1,2})\s*%", text, re.IGNORECASE)
-    if not m:
-        m = re.search(r"[(\s]-(\d{1,2})\s*%", text)
-    if m and price_actuel:
-        try:
-            pct = int(m.group(1))
-            if 0 < pct < 100:
-                new_p = float(price_actuel.replace(",", "."))
-                return f"{new_p / (1 - pct / 100):.2f}".replace(".", ",")
-        except (ValueError, ZeroDivisionError): pass
-
+    # ❌ v1.4.7 : on ne calcule PLUS old_price depuis "soit -X %"
+    #    (causait 161,11 € au lieu de 17,28 € sur Vichy Dercos)
     return None
 
 def extract_prices_camelcamel(title: str) -> tuple[str | None, str | None, int | None]:
@@ -1723,6 +1741,17 @@ def matches_niche(deal: dict, stats: dict | None = None) -> bool:
     if not deal.get("old_price") or deal.get("discount") is None:
         if reasons is not None: reasons["missing_old_price"] += 1
         return False
+    # Sanity check : ratio old_price / price ne doit pas dépasser 10 (remise max 90%)
+    try:
+        o = float(deal["old_price"].replace(",", "."))
+        n = float(deal["price"].replace(",", "."))
+        if n > 0 and o > 0:
+            ratio = o / n
+            if ratio > 10:
+                if reasons is not None: reasons["absurd_old_price"] += 1
+                return False
+    except ValueError:
+        pass
     discount = deal.get("discount") or 0
     if discount < 10:
         if reasons is not None: reasons["discount_lt_10"] += 1
@@ -1846,8 +1875,6 @@ def parse_feed(url: str, stats: dict | None = None) -> list[dict]:
                         if op:
                             old_p = op.replace(".", ",")
                             break
-                # ⚠️ v1.4.6 : on n'invente PLUS old_p à partir de discount
-                # (causait des prix barrés faux comme 589,99 € au lieu de 299,99 €)
         except Exception: pass
 
         if is_dealabs:
@@ -1969,7 +1996,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     cld_status = "✅" if _cloudinary_ready else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v1.4.6 (Webhook)</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v1.4.7 (Webhook)</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"☁️ Cloudinary : {cld_status}\n"
@@ -1988,7 +2015,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/test — test complet sur Telegram + Facebook + Instagram\n"
         "/cancel — vide la file d'attente\n\n"
         "🤖 <b>Auto</b> : urgents immédiats, standards 8-10/12-14/18-20h, max 5/jour, validité 4h\n"
-        "☁️ <b>v1.4.6</b> : +prix barré fiable, scan parallèle (4 flux), bienvenue DM silencieuse, Schema.org",
+        "☁️ <b>v1.4.7</b> : prix barrés fiables (plus de calcul depuis %), sanity check ratio, scan parallèle x4",
         parse_mode=ParseMode.HTML)
 
 async def reset_scan_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -2205,7 +2232,6 @@ async def on_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await context.bot.send_message(chat_id=user.id, text=WELCOME_TEXT, parse_mode=ParseMode.HTML)
                 print(f"👋 Bienvenue DM envoyé à {user.first_name} ({user.id})", flush=True)
             except Exception as e:
-                # v1.4.6 : Forbidden = l'utilisateur n'a jamais démarré le bot en privé → normal
                 if "Forbidden" in str(e) or "can't initiate" in str(e).lower():
                     print(f"ℹ️ Bienvenue DM ignoré pour {user.id} (n'a pas /start le bot)", flush=True)
                 else:
@@ -2311,7 +2337,7 @@ def main():
     os.makedirs(DEAL_IMAGES_DIR, exist_ok=True)
     threading.Thread(target=run_health_server, daemon=True).start()
     cld_ok = init_cloudinary()
-    print(f"🤖 FlashDeal v1.4.6 (Webhook) en écoute... (curl_cffi: {'✅' if HAS_CURL_CFFI else '❌ fallback requests'})", flush=True)
+    print(f"🤖 FlashDeal v1.4.7 (Webhook) en écoute... (curl_cffi: {'✅' if HAS_CURL_CFFI else '❌ fallback requests'})", flush=True)
     print(f"☁️ Cloudinary : {'✅ ' + CLOUDINARY_CLOUD_NAME if cld_ok else '❌ non configuré (repli /tmp)'}", flush=True)
     print(f"⚡ Optimisations : max {MAX_ITEMS_PER_FEED} items/flux, timeout {FETCH_TIMEOUT}s, scan parallèle x{SCAN_CONCURRENCY}", flush=True)
     db_init()
