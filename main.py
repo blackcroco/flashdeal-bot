@@ -83,7 +83,7 @@ BANNER_URL = "https://raw.githubusercontent.com/blackcroco/flashdeal-bot/main/Ba
 
 DEAL_IMAGES_DIR = "/tmp/deal_images"
 
-# ---------- OPTIMISATIONS v1.4.3-webhook ----------
+# ---------- OPTIMISATIONS v1.4.4-webhook ----------
 MAX_ITEMS_PER_FEED = 25
 MAX_ITEMS_CAMELCAMEL = 20
 FETCH_TIMEOUT = 6
@@ -112,11 +112,16 @@ RSS_URLS = [
     os.getenv("RSS_URL", "https://www.dealabs.com/rss/nouveaux"),
     "https://www.dealabs.com/rss/tendance",
     "https://www.dealabs.com/rss/groupe/maison-habitat",
-    "https://www.dealabs.com/rss/groupe/hygiene-sante-cosmetiques",
     "https://www.dealabs.com/rss/groupe/electromenager",
     "https://www.dealabs.com/rss/groupe/decoration",
     "https://www.dealabs.com/rss/groupe/beaute",
     "https://www.dealabs.com/rss/groupe/jardin-bricolage",
+    "https://www.dealabs.com/rss/groupe/soin-des-cheveux",
+    "https://www.dealabs.com/rss/groupe/maquillage",
+    "https://www.dealabs.com/rss/groupe/hygiene-soins",
+    "https://www.dealabs.com/rss/groupe/articles-de-cuisine",
+    "https://www.dealabs.com/rss/groupe/arts-culinaires",
+    "https://www.dealabs.com/rss/groupe/mobilier",
     "https://fr.camelcamelcamel.com/top_drops/feed",
     "https://fr.camelcamelcamel.com/top_drops/feed?bn=luminaires-eclairage&d=1&i=7&s=relative&t=recent",
     "https://fr.camelcamelcamel.com/top_drops/feed?bn=cuisine-maison&d=1&i=7&s=relative&t=recent",
@@ -126,13 +131,14 @@ RSS_URLS = [
 ]
 
 NICHE_KEYWORDS = [
+    # Maison / Déco / Mobilier
     "maison", "déco", "deco", "décoration", "decoration", "intérieur", "interieur",
     "meuble", "canapé", "canape", "fauteuil", "chaise", "table", "commode",
     "armoire", "étagère", "etagere", "bibliothèque", "bibliotheque", "buffet",
     "vaisselier", "vitrine", "meuble tv", "meuble télé", "meuble tele",
     "tabouret", "banc", "pouf", "banquette", "méridienne", "meridienne",
     "table basse", "table à manger", "table a manger", "console", "secrétaire", "secretaire",
-    "bureau", "chaise de bureau", "fauteuil de bureau",
+    "bureau", "chaise de bureau", "fauteuil de bureau", "mobilier",
     "rangement", "organiseur", "panier", "corbeille", "boîte de rangement", "boite de rangement",
     "casier", "tiroir", "penderie", "dressing", "patère", "patere", "porte-manteau", "porte manteau",
     "cintre", "coffre", "valise",
@@ -148,6 +154,7 @@ NICHE_KEYWORDS = [
     "parfum d'intérieur", "encens", "plante artificielle", "fleurs artificielles", "cache-pot",
     "papier peint", "stickers muraux", "décor mural", "decor mural", "lambris",
     "linge de maison", "serviette", "serviette de bain", "nappe", "set de table",
+    # Cuisine / Arts culinaires
     "cuisine", "ustensile", "vaisselle", "casserole", "poêle", "poele", "sauteuse",
     "faitout", "marmite", "cocotte", "wok", "plancha", "crêpière", "crepiere",
     "raclette", "fondue", "pierrade", "couteau", "couteaux", "planche à découper",
@@ -166,6 +173,7 @@ NICHE_KEYWORDS = [
     "boîte hermétique", "boite hermetique", "bocal", "pot à épices", "égouttoir", "egouttoir",
     "poubelle", "composteur", "torchon", "éponge", "essuie-tout", "tablier",
     "électroménager", "electromenager", "petit électroménager", "petit electromenager",
+    # Beauté / Hygiène / Soins
     "beauté", "beaute", "parfum", "eau de toilette", "eau de parfum",
     "crème", "creme", "crème visage", "crème corps", "soin", "cosmétique", "cosmetique",
     "lotion", "gel douche", "savon", "shampoing", "shampooing", "après-shampoing",
@@ -184,6 +192,8 @@ NICHE_KEYWORDS = [
     "crème solaire", "creme solaire", "autobronzant", "après-soleil", "apres-soleil",
     "crème mains", "creme mains", "baume à lèvres", "baume a levres", "skincare",
     "hygiène", "hygiene", "coupe menstruelle", "serviette hygiénique", "lingettes",
+    "coffret beauté", "coffret parfum", "soin visage", "soin corps", "cosmétique bio",
+    # Jardin / Bricolage
     "jardin", "jardinage", "potager", "arrosage", "arroseur", "arrosoir", "tuyau d'arrosage",
     "serre", "salon de jardin", "table de jardin", "chaise de jardin", "bain de soleil",
     "hamac", "parasol", "tonnelle", "pergola", "barbecue", "fumoir",
@@ -303,6 +313,9 @@ def new_scan_stats() -> dict:
         "resolved_redirects": 0,
         "already_seen": 0,
         "not_niche": 0,
+        "flux_ok": 0,
+        "flux_empty": [],
+        "flux_error": [],
         "reject_reasons": {
             "blacklisted": 0,
             "no_niche_kw": 0,
@@ -491,9 +504,15 @@ def db_inc_stat(is_urgent: bool):
     if not conn: return
     try:
         with conn.cursor() as cur:
-            cur.execute("INSERT INTO daily_stats (date, standard_count, urgent_count) VALUES (%s, %s, %s) ON CONFLICT (date) DO UPDATE SET standard_count = daily_stats.standard_count + %s, urgent_count = daily_stats.urgent_count + %s", (paris_today(), 0 if is_urgent else 1, 1 if is_urgent else 0, 0 if is_urgent else 1, 1 if is_urgent else 0))
+            cur.execute(
+                "INSERT INTO daily_stats (date, standard_count, urgent_count) VALUES (%s, %s, %s) "
+                "ON CONFLICT (date) DO UPDATE SET "
+                "standard_count = daily_stats.standard_count + EXCLUDED.standard_count, "
+                "urgent_count = daily_stats.urgent_count + EXCLUDED.urgent_count",
+                (paris_today(), 0 if is_urgent else 1, 1 if is_urgent else 0)
+            )
         conn.commit()
-    except Exception: pass
+    except Exception as e: print(f"⚠️ db_inc_stat : {e}", flush=True)
     finally: conn.close()
 
 def db_save_pending(uid: str, deal: dict, is_urgent: bool):
@@ -1548,7 +1567,6 @@ def extract_prices_from_text(text: str) -> tuple[str | None, str | None]:
     return None, None
 
 def extract_old_price_dealabs(desc_html: str, title: str, price_actuel: str | None) -> str | None:
-    """Extrait le prix barré depuis le HTML d'une entrée Dealabs."""
     if not desc_html:
         return None
     text = re.sub(r"<[^>]+>", " ", html.unescape(desc_html))
@@ -1582,7 +1600,6 @@ def extract_old_price_dealabs(desc_html: str, title: str, price_actuel: str | No
     return None
 
 def extract_prices_camelcamel(title: str) -> tuple[str | None, str | None, int | None]:
-    """Extrait (old_price, new_price, discount_pct) depuis un titre CamelCamelCamel."""
     if not title:
         return None, None, None
     m = re.search(
@@ -1605,7 +1622,6 @@ def extract_prices_camelcamel(title: str) -> tuple[str | None, str | None, int |
     return None, None, None
 
 def clean_camelcamel_title(title: str) -> str:
-    """Nettoie un titre CamelCamelCamel en retirant la partie '- down X% (Y€) to Z€ from W€'."""
     if not title:
         return title
     cleaned = re.sub(r"\s*-?\s*down\s+\d+(?:\.\d+)?%.*$", "", title, flags=re.IGNORECASE).strip()
@@ -1794,7 +1810,6 @@ def parse_feed(url: str, stats: dict | None = None) -> list[dict]:
         new_p = None
         discount_pct = None
 
-        # ---- ACTION 2 : CamelCamelCamel → parser le titre brut ----
         if is_camel:
             cc_old, cc_new, cc_disc = extract_prices_camelcamel(raw_title)
             if cc_old: old_p = cc_old
@@ -1802,13 +1817,11 @@ def parse_feed(url: str, stats: dict | None = None) -> list[dict]:
             if cc_disc is not None: discount_pct = cc_disc
             title = clean_camelcamel_title(raw_title)
 
-        # ---- Fallback extract_prices_from_text (uniquement si pas CamelCamelCamel) ----
         if not is_camel and (not old_p or not new_p):
             fp_old, fp_new = extract_prices_from_text(f"{raw_title} {summary_text}")
             if fp_old and not old_p: old_p = fp_old
             if fp_new and not new_p: new_p = fp_new
 
-        # ---- pepper_merchant (prix actuel + éventuel old_price) ----
         try:
             merchants = entry.get("pepper_merchant")
             m0 = merchants[0] if isinstance(merchants, list) and merchants else (merchants if isinstance(merchants, dict) else None)
@@ -1831,7 +1844,6 @@ def parse_feed(url: str, stats: dict | None = None) -> list[dict]:
                     except (ValueError, ZeroDivisionError): pass
         except Exception: pass
 
-        # ---- ACTION 1/3 : Dealabs → toujours scraper Amazon en priorité ----
         if is_dealabs:
             amz_old, amz_new = scrape_amazon_prices(amazon_url)
             if amz_old and amz_new:
@@ -1842,13 +1854,11 @@ def parse_feed(url: str, stats: dict | None = None) -> list[dict]:
                 dealabs_old = extract_old_price_dealabs(desc_html, raw_title, new_p)
                 if dealabs_old: old_p = dealabs_old
 
-        # ---- Fallback Amazon scrape si toujours pas d'old_price (non-camel) ----
         if not old_p and not is_camel:
             old_amz, new_amz = scrape_amazon_prices(amazon_url)
             if old_amz: old_p = old_amz
             if new_amz and not new_p: new_p = new_amz
 
-        # ---- Calcul de la remise ----
         discount = discount_pct
         if discount is None and old_p and new_p:
             try:
@@ -1883,10 +1893,19 @@ def parse_all_feeds(stats: dict | None = None) -> list[dict]:
     for url in RSS_URLS:
         try:
             print(f"🔎 Scan de {url}", flush=True)
+            feed = feedparser.parse(url)
+            n_entries = len(feed.entries) if hasattr(feed, "entries") else 0
+            if n_entries == 0:
+                if stats is not None: stats["flux_empty"].append(url)
+                print(f"⚠️ Flux vide : {url}", flush=True)
+            else:
+                if stats is not None: stats["flux_ok"] += 1
             deals = parse_feed(url, stats)
             for d in deals:
                 if d["id"] not in seen_ids: seen_ids.add(d["id"]); all_deals.append(d)
-        except Exception as e: print(f"⚠️ Erreur flux {url} : {e}", flush=True)
+        except Exception as e:
+            if stats is not None: stats["flux_error"].append(f"{url} ({e})")
+            print(f"⚠️ Erreur flux {url} : {e}", flush=True)
     return all_deals
 
 # ---------- ENVOI DEALS ----------
@@ -1923,7 +1942,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     cld_status = "✅" if _cloudinary_ready else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v1.4.3 (Webhook)</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v1.4.4 (Webhook)</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"☁️ Cloudinary : {cld_status}\n"
@@ -1942,7 +1961,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/test — test complet sur Telegram + Facebook + Instagram\n"
         "/cancel — vide la file d'attente\n\n"
         "🤖 <b>Auto</b> : urgents immédiats, standards 8-10/12-14/18-20h, max 5/jour, validité 4h\n"
-        "☁️ <b>v1.4.3</b> : Titres CC nettoyés + priorité Amazon Dealabs + prix barrés fiables",
+        "☁️ <b>v1.4.4</b> : +6 flux (beauté/cuisine/mobilier), db_inc_stat corrigé, diagnostic flux",
         parse_mode=ParseMode.HTML)
 
 async def reset_scan_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1986,15 +2005,21 @@ async def scan_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("🔎 Scan des flux en cours (mode forcé, envoi immédiat)...")
         stats = new_scan_stats()
         deals = await _run_scan_async(stats)
-        diagnostic = (
-            f"📊 <b>Diagnostic scan</b>\n\n"
-            f"📥 Entrées RSS lues : {stats['total']}\n"
-            f"🔗 Sans lien Amazon : {stats['no_amazon']}\n"
-            f"↪️ Liens résolus : {stats['resolved_redirects']}\n"
-            f"👁️ Déjà vus : {stats['already_seen']}\n"
-            f"🚫 Hors niche : {stats['not_niche']}\n"
-            f"✅ Nouveaux deals niche : {len(deals)}"
-        )
+        diag_lines = [
+            f"📊 <b>Diagnostic scan</b>\n",
+            f"📥 Entrées RSS lues : {stats['total']}",
+            f"🔗 Sans lien Amazon : {stats['no_amazon']}",
+            f"↪️ Liens résolus : {stats['resolved_redirects']}",
+            f"👁️ Déjà vus : {stats['already_seen']}",
+            f"🚫 Hors niche : {stats['not_niche']}",
+            f"✅ Nouveaux deals niche : {len(deals)}",
+            f"📡 Flux OK : {stats['flux_ok']}/{len(RSS_URLS)}",
+        ]
+        if stats["flux_empty"]:
+            diag_lines.append(f"⚠️ Flux vides : {len(stats['flux_empty'])}")
+        if stats["flux_error"]:
+            diag_lines.append(f"❌ Flux erreurs : {len(stats['flux_error'])}")
+        diagnostic = "\n".join(diag_lines)
         if not deals:
             await update.message.reply_text(f"Aucun nouveau deal dans la niche.\n\n{diagnostic}", parse_mode=ParseMode.HTML); return
         sent = 0
@@ -2255,7 +2280,7 @@ def main():
     os.makedirs(DEAL_IMAGES_DIR, exist_ok=True)
     threading.Thread(target=run_health_server, daemon=True).start()
     cld_ok = init_cloudinary()
-    print(f"🤖 FlashDeal v1.4.3 (Webhook) en écoute... (curl_cffi: {'✅' if HAS_CURL_CFFI else '❌ fallback requests'})", flush=True)
+    print(f"🤖 FlashDeal v1.4.4 (Webhook) en écoute... (curl_cffi: {'✅' if HAS_CURL_CFFI else '❌ fallback requests'})", flush=True)
     print(f"☁️ Cloudinary : {'✅ ' + CLOUDINARY_CLOUD_NAME if cld_ok else '❌ non configuré (repli /tmp)'}", flush=True)
     print(f"⚡ Optimisations : max {MAX_ITEMS_PER_FEED} items/flux, timeout {FETCH_TIMEOUT}s, scan thread séparé", flush=True)
     db_init()
