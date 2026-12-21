@@ -83,7 +83,7 @@ BANNER_URL = "https://raw.githubusercontent.com/blackcroco/flashdeal-bot/main/Ba
 
 DEAL_IMAGES_DIR = "/tmp/deal_images"
 
-# ---------- OPTIMISATIONS v1.4.7-webhook ----------
+# ---------- OPTIMISATIONS v1.4.8-webhook ----------
 MAX_ITEMS_PER_FEED = 25
 MAX_ITEMS_CAMELCAMEL = 20
 FETCH_TIMEOUT = 6
@@ -1559,11 +1559,10 @@ def extract_amazon_link(entry, scrape_fallback: bool = True, stats: dict | None 
     return None
 
 def extract_prices_from_text(text: str) -> tuple[str | None, str | None]:
-    """v1.4.7 : ne prend old_price QUE sur marqueurs explicites, pas prices[0]/prices[1] aveuglément."""
+    """v1.4.8 : ne prend old_price QUE sur marqueurs explicites."""
     if not text: return None, None
     decoded = html.unescape(text)
 
-    # 1) Balises HTML <del>/<s>/<strike>
     old_price = None
     try:
         soup = BeautifulSoup(decoded, "html.parser")
@@ -1572,7 +1571,6 @@ def extract_prices_from_text(text: str) -> tuple[str | None, str | None]:
             if m: old_price = m.group(1).replace(".", ","); break
     except Exception: pass
 
-    # 2) Marqueurs texte explicites (Dealabs : "au lieu de", "Prix habituel", etc.)
     if not old_price:
         patterns = [
             r"(?:au lieu de|Prix\s+(?:habituel|original|de\s+référence|barré)|avant|initialement|normalement|prix\s+barré)\s*[:\s]\s*(\d+(?:[.,]\d{2})?)\s*€",
@@ -1584,7 +1582,6 @@ def extract_prices_from_text(text: str) -> tuple[str | None, str | None]:
                 old_price = m.group(1).replace(".", ",")
                 break
 
-    # 3) Prix actuel : on prend le premier prix en € (ou le plus petit si plusieurs)
     prices = re.findall(r"(\d+(?:[.,]\d{2})?)\s*€", decoded)
     prices = [p.replace(".", ",") for p in prices]
 
@@ -1599,34 +1596,6 @@ def extract_prices_from_text(text: str) -> tuple[str | None, str | None]:
             new_p = prices[0]
         return None, new_p
     return None, None
-
-def extract_old_price_dealabs(desc_html: str, title: str, price_actuel: str | None) -> str | None:
-    """v1.4.7 : extraction stricte — plus de calcul depuis un % (source des faux prix barrés)."""
-    if not desc_html:
-        return None
-    text = re.sub(r"<[^>]+>", " ", html.unescape(desc_html))
-    text = re.sub(r"\s+", " ", text)
-
-    # 1) "Prix habituel : 199,99 €" / "Prix original : 349,00 €"
-    m = re.search(r"Prix\s+(?:habituel|original|de\s+référence|barré)\s*[:\s]\s*(\d+(?:[.,]\d{2})?)\s*€", text, re.IGNORECASE)
-    if m: return m.group(1).replace(".", ",")
-
-    # 2) "au lieu de 199,99 €" / "avant 199,99 €"
-    m = re.search(r"(?:au lieu de|avant|initialement|normalement)\s*(\d+(?:[.,]\d{2})?)\s*€", text, re.IGNORECASE)
-    if m: return m.group(1).replace(".", ",")
-
-    # 3) "économisez 110 €" → calcul old_price = prix actuel + économie (fiable)
-    m = re.search(r"(?:économisez|economisez|vous\s+économisez)\s*(\d+(?:[.,]\d{2})?)\s*€", text, re.IGNORECASE)
-    if m and price_actuel:
-        try:
-            econ = float(m.group(1).replace(",", "."))
-            new_p = float(price_actuel.replace(",", "."))
-            return f"{new_p + econ:.2f}".replace(".", ",")
-        except ValueError: pass
-
-    # ❌ v1.4.7 : on ne calcule PLUS old_price depuis "soit -X %"
-    #    (causait 161,11 € au lieu de 17,28 € sur Vichy Dercos)
-    return None
 
 def extract_prices_camelcamel(title: str) -> tuple[str | None, str | None, int | None]:
     if not title:
@@ -1741,7 +1710,6 @@ def matches_niche(deal: dict, stats: dict | None = None) -> bool:
     if not deal.get("old_price") or deal.get("discount") is None:
         if reasons is not None: reasons["missing_old_price"] += 1
         return False
-    # Sanity check : ratio old_price / price ne doit pas dépasser 10 (remise max 90%)
     try:
         o = float(deal["old_price"].replace(",", "."))
         n = float(deal["price"].replace(",", "."))
@@ -1877,17 +1845,15 @@ def parse_feed(url: str, stats: dict | None = None) -> list[dict]:
                             break
         except Exception: pass
 
+        # v1.4.8 : pour Dealabs, SEUL Amazon fait foi pour old_price
         if is_dealabs:
             amz_old, amz_new = scrape_amazon_prices(amazon_url)
             if amz_old and amz_new:
                 old_p = amz_old
                 new_p = amz_new
-            elif not old_p:
-                desc_html = description or summary
-                dealabs_old = extract_old_price_dealabs(desc_html, raw_title, new_p)
-                if dealabs_old: old_p = dealabs_old
+            # ❌ Pas de fallback Dealabs : si Amazon n'a pas de prix barré, old_p reste None → rejet
 
-        if not old_p and not is_camel:
+        if not old_p and not is_camel and not is_dealabs:
             old_amz, new_amz = scrape_amazon_prices(amazon_url)
             if old_amz: old_p = old_amz
             if new_amz and not new_p: new_p = new_amz
@@ -1996,7 +1962,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     cld_status = "✅" if _cloudinary_ready else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v1.4.7 (Webhook)</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v1.4.8 (Webhook)</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"☁️ Cloudinary : {cld_status}\n"
@@ -2015,7 +1981,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/test — test complet sur Telegram + Facebook + Instagram\n"
         "/cancel — vide la file d'attente\n\n"
         "🤖 <b>Auto</b> : urgents immédiats, standards 8-10/12-14/18-20h, max 5/jour, validité 4h\n"
-        "☁️ <b>v1.4.7</b> : prix barrés fiables (plus de calcul depuis %), sanity check ratio, scan parallèle x4",
+        "☁️ <b>v1.4.8</b> : prix barré 100 % Amazon (fini les faux prix Dealabs), scan parallèle x4",
         parse_mode=ParseMode.HTML)
 
 async def reset_scan_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -2337,7 +2303,7 @@ def main():
     os.makedirs(DEAL_IMAGES_DIR, exist_ok=True)
     threading.Thread(target=run_health_server, daemon=True).start()
     cld_ok = init_cloudinary()
-    print(f"🤖 FlashDeal v1.4.7 (Webhook) en écoute... (curl_cffi: {'✅' if HAS_CURL_CFFI else '❌ fallback requests'})", flush=True)
+    print(f"🤖 FlashDeal v1.4.8 (Webhook) en écoute... (curl_cffi: {'✅' if HAS_CURL_CFFI else '❌ fallback requests'})", flush=True)
     print(f"☁️ Cloudinary : {'✅ ' + CLOUDINARY_CLOUD_NAME if cld_ok else '❌ non configuré (repli /tmp)'}", flush=True)
     print(f"⚡ Optimisations : max {MAX_ITEMS_PER_FEED} items/flux, timeout {FETCH_TIMEOUT}s, scan parallèle x{SCAN_CONCURRENCY}", flush=True)
     db_init()
