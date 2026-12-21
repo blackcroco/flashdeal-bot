@@ -83,13 +83,14 @@ BANNER_URL = "https://raw.githubusercontent.com/blackcroco/flashdeal-bot/main/Ba
 
 DEAL_IMAGES_DIR = "/tmp/deal_images"
 
-# ---------- OPTIMISATIONS v1.4.11-webhook ----------
+# ---------- OPTIMISATIONS v1.4.12-webhook ----------
 MAX_ITEMS_PER_FEED = 40
 MAX_ITEMS_CAMELCAMEL = 20
 FETCH_TIMEOUT = 6
 SCAN_LOCK_TIMEOUT_SEC = 600
 SCAN_CONCURRENCY = 4
 MIN_DISCOUNT_PCT = 9
+PRICE_MISMATCH_TOLERANCE = 2.0
 _scan_running = False
 _scan_started_at = 0.0
 _cloudinary_ready = False
@@ -306,7 +307,7 @@ KNOWN_BRANDS = [
     "braun", "oral-b", "oralb", "gillette", "babyliss", "remington",
     "calor", "vital", "beko", "candy", "haier", "hisense", "tcl", "huawei",
     "oppo", "oneplus", "google", "ring", "eufy", "roborock", "alienware",
-    "wellent", "mova", "ninja", "dreo",
+    "wellent", "mova", "ninja", "dreo", "cecotec", "comfee", "nyx",
 ]
 
 def new_scan_stats() -> dict:
@@ -325,7 +326,9 @@ def new_scan_stats() -> dict:
             "blacklisted": 0,
             "no_niche_kw": 0,
             "no_price": 0,
+            "amazon_price_missing": 0,
             "missing_old_price": 0,
+            "price_mismatch": 0,
             "discount_lt_9": 0,
             "absurd_old_price": 0,
         },
@@ -1424,8 +1427,26 @@ def run_health_server():
     server.serve_forever()
 
 # ---------- HELPERS AMAZON ----------
-def fetch_url_smart(url: str, timeout: int = FETCH_TIMEOUT, allow_redirects: bool = True):
-    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36", "Accept-Language": "fr-FR,fr;q=0.9,en;q=0.8"}
+def _amazon_headers(domain: str = "fr") -> dict:
+    return {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+        "Accept-Language": "fr-FR,fr;q=0.9,en;q=0.8",
+        "Accept-Encoding": "gzip, deflate, br",
+        "Cache-Control": "no-cache",
+        "Pragma": "no-cache",
+        "Upgrade-Insecure-Requests": "1",
+        "Sec-Fetch-Dest": "document",
+        "Sec-Fetch-Mode": "navigate",
+        "Sec-Fetch-Site": "none",
+        "Sec-Fetch-User": "?1",
+    }
+
+def fetch_url_smart(url: str, timeout: int = FETCH_TIMEOUT, allow_redirects: bool = True, for_amazon: bool = False):
+    headers = _amazon_headers() if for_amazon else {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
+        "Accept-Language": "fr-FR,fr;q=0.9,en;q=0.8",
+    }
     if HAS_CURL_CFFI:
         try:
             return cffi_requests.get(url, impersonate="chrome", timeout=timeout, headers=headers, allow_redirects=allow_redirects)
@@ -1465,7 +1486,7 @@ def get_merchant_from_entry(entry) -> str:
     return ""
 
 def _entry_mentions_amazon(entry) -> bool:
-    """v1.4.11 : pré-filtre ASSOUPLI — merchant OU lien OU contenu Amazon."""
+    """v1.4.12 : pré-filtre assoupli — merchant OU lien OU contenu Amazon."""
     try:
         merchants = entry.get("pepper_merchant")
         if isinstance(merchants, list):
@@ -1592,8 +1613,7 @@ def extract_amazon_link(entry, scrape_fallback: bool = True, stats: dict | None 
     return None
 
 def extract_prices_from_text(text: str) -> tuple[str | None, str | None]:
-    """v1.4.11 : retourne (old_price_dealabs, new_price_dealabs) si trouvés.
-    old_price n'est utilisé QUE comme fallback si Amazon n'a pas fourni de prix barré."""
+    """v1.4.12 : retourne (old_price_dealabs, new_price_dealabs)."""
     if not text: return None, None
     decoded = html.unescape(text)
 
@@ -1659,29 +1679,71 @@ def clean_camelcamel_title(title: str) -> str:
     cleaned = re.sub(r"\s*-?\s*down\s+\d+(?:\.\d+)?%.*$", "", title, flags=re.IGNORECASE).strip()
     return cleaned or title
 
-def scrape_amazon_prices(amazon_url: str) -> tuple[str | None, str | None]:
-    if "amazon." not in amazon_url: return None, None
+def _parse_price_txt(txt: str) -> str | None:
+    if not txt: return None
     try:
-        r = fetch_url_smart(amazon_url, timeout=FETCH_TIMEOUT)
-        if r.status_code != 200: return None, None
-        soup = BeautifulSoup(r.text, "lxml")
-        old_price = None
-        for sel in ["span.a-price.a-text-price[data-a-strike='true'] span.a-offscreen", "span.a-price.a-text-price span.a-offscreen", "span.basisPrice span.a-offscreen"]:
-            el = soup.select_one(sel)
-            if el:
-                txt = el.get_text(strip=True).replace("€", "").replace("\u00a0", "").replace(" ", "").replace(",", ".")
-                try: v = float(txt); old_price = f"{v:.2f}".replace(".", ","); break
-                except ValueError: pass
-        new_price = None
-        for sel in ["span.a-price[data-a-color='price'] span.a-offscreen", "span#price_inside_buybox", "span.priceToPay span.a-offscreen"]:
-            el = soup.select_one(sel)
-            if el:
-                txt = el.get_text(strip=True).replace("€", "").replace("\u00a0", "").replace(" ", "").replace(",", ".")
-                try: v = float(txt); new_price = f"{v:.2f}".replace(".", ","); break
-                except ValueError: pass
-        return old_price, new_price
-    except Exception as e:
-        print(f"⚠️ scrape_amazon_prices : {e}", flush=True); return None, None
+        cleaned = txt.replace("€", "").replace("\u00a0", "").replace(" ", "").replace(",", ".")
+        v = float(cleaned)
+        return f"{v:.2f}".replace(".", ",")
+    except Exception:
+        return None
+
+def scrape_amazon_prices(amazon_url: str) -> tuple[str | None, str | None]:
+    """v1.4.12 : scraper renforcé, tentative desktop + mobile."""
+    if "amazon." not in amazon_url: return None, None
+
+    old_sels = [
+        "span.a-price.a-text-price[data-a-strike='true'] span.a-offscreen",
+        "span.a-price.a-text-price span.a-offscreen",
+        "span.basisPrice span.a-offscreen",
+        "span.a-text-price span.a-offscreen",
+    ]
+    new_sels = [
+        "span.a-price[data-a-color='price'] span.a-offscreen",
+        "span.priceToPay span.a-offscreen",
+        "span#price_inside_buybox",
+        "span#priceblock_ourprice",
+        "span#priceblock_dealprice",
+        "span.apexPriceToPay span.a-offscreen",
+    ]
+
+    urls_to_try = [amazon_url]
+    if "www.amazon.fr" in amazon_url:
+        urls_to_try.append(amazon_url.replace("www.amazon.fr", "www.amazon.fr/gp/aw/d/" + (extract_asin(amazon_url) or "")))
+    elif "amazon.fr/dp/" in amazon_url:
+        urls_to_try.append(amazon_url.replace("amazon.fr/dp/", "amazon.fr/gp/aw/d/"))
+
+    for url in urls_to_try:
+        try:
+            r = fetch_url_smart(url, timeout=FETCH_TIMEOUT, for_amazon=True)
+            if getattr(r, "status_code", 0) != 200:
+                continue
+            text = getattr(r, "text", "") or ""
+            if len(text) < 5000:
+                continue
+            soup = BeautifulSoup(text, "lxml")
+
+            old_price = None
+            for sel in old_sels:
+                el = soup.select_one(sel)
+                if el:
+                    p = _parse_price_txt(el.get_text(strip=True))
+                    if p: old_price = p; break
+
+            new_price = None
+            for sel in new_sels:
+                el = soup.select_one(sel)
+                if el:
+                    p = _parse_price_txt(el.get_text(strip=True))
+                    if p: new_price = p; break
+
+            if new_price and old_price:
+                return old_price, new_price
+            if new_price and not old_price:
+                return None, new_price
+        except Exception as e:
+            print(f"⚠️ scrape_amazon_prices({url[:60]}) : {e}", flush=True)
+    return None, None
 
 def upgrade_amazon_image_url(url: str) -> str:
     if not url: return url
@@ -1691,7 +1753,7 @@ def upgrade_amazon_image_url(url: str) -> str:
 
 def get_amazon_og_image(amazon_url: str, asin: str = "") -> str | None:
     try:
-        r = fetch_url_smart(amazon_url, timeout=FETCH_TIMEOUT)
+        r = fetch_url_smart(amazon_url, timeout=FETCH_TIMEOUT, for_amazon=True)
         if r.status_code == 200:
             text = r.text
             dyn_match = re.search(r'data-a-dynamic-image="([^"]+)"', text)
@@ -1829,7 +1891,7 @@ def parse_feed(url: str, stats: dict | None = None) -> list[dict]:
     deals = []
     for entry in entries:
         if stats is not None: stats["total"] += 1
-        # v1.4.11 : pré-filtre ASSOUPLI (merchant OU lien OU contenu Amazon)
+        # v1.4.12 : pré-filtre assoupli (merchant OU lien OU contenu Amazon)
         if not is_camel and not _entry_mentions_amazon(entry):
             if stats is not None:
                 stats["no_amazon"] += 1
@@ -1861,6 +1923,7 @@ def parse_feed(url: str, stats: dict | None = None) -> list[dict]:
         discount_pct = None
         old_price_source = None
 
+        # --- Extraction des prix candidats selon la source ---
         if is_camel:
             cc_old, cc_new, cc_disc = extract_prices_camelcamel(raw_title)
             if cc_old:
@@ -1869,57 +1932,64 @@ def parse_feed(url: str, stats: dict | None = None) -> list[dict]:
             if cc_new: new_p = cc_new
             if cc_disc is not None: discount_pct = cc_disc
             title = clean_camelcamel_title(raw_title)
-
-        dealabs_old = None
-        dealabs_new = None
-        if not is_camel:
+        else:
+            dealabs_old = None
+            dealabs_new = None
             fp_old, fp_new = extract_prices_from_text(f"{raw_title} {summary_text}")
             if fp_old: dealabs_old = fp_old
             if fp_new: dealabs_new = fp_new
+            try:
+                merchants = entry.get("pepper_merchant")
+                m0 = merchants[0] if isinstance(merchants, list) and merchants else (merchants if isinstance(merchants, dict) else None)
+                if m0:
+                    if m0.get("price") and not dealabs_new:
+                        p = m0["price"].replace("€", "").replace(",", ".").strip()
+                        if p: dealabs_new = p.replace(".", ",")
+                    for key in ("old_price", "price_before", "previous_price", "list_price", "was_price"):
+                        if m0.get(key) and not dealabs_old:
+                            op = str(m0[key]).replace("€", "").replace(",", ".").strip()
+                            if op:
+                                dealabs_old = op.replace(".", ",")
+                                break
+            except Exception: pass
 
-        try:
-            merchants = entry.get("pepper_merchant")
-            m0 = merchants[0] if isinstance(merchants, list) and merchants else (merchants if isinstance(merchants, dict) else None)
-            if m0:
-                if m0.get("price") and not dealabs_new:
-                    p = m0["price"].replace("€", "").replace(",", ".").strip()
-                    if p: dealabs_new = p.replace(".", ",")
-                for key in ("old_price", "price_before", "previous_price", "list_price", "was_price"):
-                    if m0.get(key) and not dealabs_old:
-                        op = str(m0[key]).replace("€", "").replace(",", ".").strip()
-                        if op:
-                            dealabs_old = op.replace(".", ",")
-                            break
-        except Exception: pass
-
-        if dealabs_new and not new_p:
-            new_p = dealabs_new
-
-        if is_dealabs:
+            # ===== v1.4.12 : RÈGLE STRICTE — Amazon fait foi =====
             amz_old, amz_new = scrape_amazon_prices(amazon_url)
-            if amz_new:
-                new_p = amz_new
+
+            # 1. Prix actuel Amazon OBLIGATOIRE
+            if not amz_new:
+                if stats is not None:
+                    stats["reject_reasons"]["amazon_price_missing"] += 1
+                continue
+            new_p = amz_new
+
+            # 2. Prix barré : Amazon prioritaire, sinon Dealabs croisé
             if amz_old:
                 old_p = amz_old
                 old_price_source = "amazon"
-            elif dealabs_old:
-                old_p = dealabs_old
-                old_price_source = "dealabs"
+            elif dealabs_old and dealabs_new:
+                try:
+                    d_new = float(dealabs_new.replace(",", "."))
+                    a_new = float(amz_new.replace(",", "."))
+                    if abs(d_new - a_new) <= PRICE_MISMATCH_TOLERANCE:
+                        old_p = dealabs_old
+                        old_price_source = "dealabs"
+                        if stats is not None:
+                            stats["old_price_from_dealabs"] += 1
+                    else:
+                        if stats is not None:
+                            stats["reject_reasons"]["price_mismatch"] += 1
+                        continue
+                except ValueError:
+                    if stats is not None:
+                        stats["reject_reasons"]["price_mismatch"] += 1
+                    continue
+            else:
                 if stats is not None:
-                    stats["old_price_from_dealabs"] += 1
-        elif not is_camel:
-            if not old_p and not new_p:
-                old_amz, new_amz = scrape_amazon_prices(amazon_url)
-                if old_amz:
-                    old_p = old_amz
-                    old_price_source = "amazon"
-                if new_amz and not new_p: new_p = new_amz
-            if not old_p and dealabs_old:
-                old_p = dealabs_old
-                old_price_source = "dealabs"
-                if stats is not None:
-                    stats["old_price_from_dealabs"] += 1
+                    stats["reject_reasons"]["missing_old_price"] += 1
+                continue
 
+        # --- Calcul de la remise ---
         discount = discount_pct
         if discount is None and old_p and new_p:
             try:
@@ -1929,7 +1999,9 @@ def parse_feed(url: str, stats: dict | None = None) -> list[dict]:
                     discount = round((1 - n / o) * 100)
             except ValueError: pass
 
+        # --- Image ---
         image_url = get_amazon_og_image(amazon_url, asin=asin) or get_entry_image(entry)
+
         deal = {
             "id": deal_id,
             "title": title,
@@ -2027,14 +2099,14 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     cld_status = "✅" if _cloudinary_ready else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v1.4.11 (Webhook)</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v1.4.12 (Webhook)</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"☁️ Cloudinary : {cld_status}\n"
         f"📸 Instagram : {ig_status}\n"
         f"📘 Facebook : {fb_status}\n"
         f"📡 Sources : {len(RSS_URLS)} flux\n\n"
-        f"/scan — scanner maintenant\n/reset_scan — débloquer le scan\n/stats — statistiques clics\n/test — test complet\n/cancel — vider la file\n/help — aide",
+        f"/scan — scanner maintenant\n/reset_scan — débloquer le scan\n/diag_price &lt;ASIN|URL&gt; — tester le scraper Amazon (safe)\n/stats — statistiques clics\n/test — test complet (⚠️ publie partout)\n/cancel — vider la file\n/help — aide",
         parse_mode=ParseMode.HTML)
 
 async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -2042,12 +2114,52 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "📖 <b>Commandes</b>\n\n"
         "/scan — scanne tous les flux RSS (+ diagnostic, force l'envoi)\n"
         "/reset_scan — libère le verrou de scan si bloqué\n"
+        "/diag_price &lt;ASIN|URL&gt; — scrape Amazon en DM (safe, ne publie rien)\n"
         "/stats — statistiques des clics (admin uniquement)\n"
-        "/test — test complet sur Telegram + Facebook + Instagram\n"
+        "/test — test complet sur Telegram + Facebook + Instagram (⚠️ publie partout)\n"
         "/cancel — vide la file d'attente\n\n"
-        "🤖 <b>Auto</b> : urgents immédiats, standards 8-10/12-14/18-20h, max 5/jour, validité 4h\n"
-        f"☁️ <b>v1.4.11</b> : pré-filtre assoupli, fallback prix barré Dealabs (⚠️), seuil {MIN_DISCOUNT_PCT}%, {MAX_ITEMS_PER_FEED} items/flux, {len(RSS_URLS)} flux",
+        f"🤖 <b>v1.4.12</b> : Amazon obligatoire (prix actuel + prix barré), fallback Dealabs croisé (±{PRICE_MISMATCH_TOLERANCE}€) avec ⚠️, seuil {MIN_DISCOUNT_PCT}%, {MAX_ITEMS_PER_FEED} items/flux, {len(RSS_URLS)} flux",
         parse_mode=ParseMode.HTML)
+
+async def diag_price_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != OWNER_ID:
+        await update.message.reply_text("⛔ Réservé au propriétaire."); return
+    args = context.args or []
+    if not args:
+        await update.message.reply_text("Usage : /diag_price B0XXXXXXXXX ou /diag_price https://www.amazon.fr/dp/B0XXXXXXXXX")
+        return
+    raw = " ".join(args).strip()
+    if raw.startswith("http"):
+        amazon_url = raw
+        asin = extract_asin(raw)
+    else:
+        asin = raw.upper().strip()
+        if not re.fullmatch(r"[A-Z0-9]{10}", asin):
+            await update.message.reply_text("❌ ASIN invalide. Format attendu : 10 caractères (ex: B0D2XXXXXX).")
+            return
+        amazon_url = f"https://www.amazon.fr/dp/{asin}"
+    await update.message.reply_text(f"🧪 Scraping Amazon pour {asin or amazon_url}... (safe, aucune publication)")
+    try:
+        old_p, new_p = scrape_amazon_prices(amazon_url)
+        img = get_amazon_og_image(amazon_url, asin=asin)
+        lines = [
+            f"🧪 <b>Diagnostic Amazon</b>",
+            f"ASIN : <code>{asin}</code>",
+            f"URL : <code>{amazon_url}</code>",
+            "",
+            f"💰 Prix actuel scrapé : <b>{new_p or '❌ None'}</b>",
+            f"🏷️ Prix barré scrapé : <b>{old_p or '❌ None'}</b>",
+            f"🖼️ Image : {'✅' if img else '❌'}",
+        ]
+        if new_p and old_p:
+            try:
+                o = float(old_p.replace(",", "."))
+                n = float(new_p.replace(",", "."))
+                lines.append(f"📉 Remise calculée : <b>-{round((1-n/o)*100)}%</b>")
+            except Exception: pass
+        await update.message.reply_text("\n".join(lines), parse_mode=ParseMode.HTML)
+    except Exception as e:
+        await update.message.reply_text(f"❌ Erreur diag_price : {e}")
 
 async def reset_scan_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     global _scan_running, _scan_started_at
@@ -2102,7 +2214,7 @@ async def scan_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"📡 Flux OK : {stats['flux_ok']}/{len(RSS_URLS)}",
         ]
         if stats["old_price_from_dealabs"]:
-            diag_lines.append(f"⚠️ Prix barrés Dealabs (fallback) : {stats['old_price_from_dealabs']}")
+            diag_lines.append(f"⚠️ Prix barrés Dealabs (fallback croisé) : {stats['old_price_from_dealabs']}")
         if stats["flux_empty"]:
             diag_lines.append(f"⚠️ Flux vides : {len(stats['flux_empty'])}")
             short_names = []
@@ -2116,7 +2228,8 @@ async def scan_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             diag_lines.append(f"❌ Flux erreurs : {len(stats['flux_error'])}")
         diag_lines.append(
             f"\n🔍 Détail rejets : blacklist={rr['blacklisted']} | niche={rr['no_niche_kw']} | "
-            f"prix={rr['no_price']} | sans_barré={rr['missing_old_price']} | "
+            f"prix={rr['no_price']} | amazon_missing={rr['amazon_price_missing']} | "
+            f"sans_barré={rr['missing_old_price']} | mismatch={rr['price_mismatch']} | "
             f"remise<{MIN_DISCOUNT_PCT}%={rr['discount_lt_9']} | absurde={rr['absurd_old_price']}"
         )
         diagnostic = "\n".join(diag_lines)
@@ -2132,7 +2245,7 @@ async def scan_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def test_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != OWNER_ID: return
-    fake = {"id": f"test-{datetime.now().timestamp()}", "title": "Robot cuiseur Moulinex — Test Complet", "old_price": "199,99", "price": "89,99", "discount": 55, "affiliate_url": f"https://www.amazon.fr/dp/B000TEST00?tag={AFFILIATE_TAG}", "amazon_url": "https://www.amazon.fr/dp/B000TEST00", "asin": "B000TEST00", "source_link": "#", "published_at": paris_now().replace(tzinfo=None)}
+    fake = {"id": f"test-{datetime.now().timestamp()}", "title": "Robot cuiseur Moulinex — Test Complet", "old_price": "199,99", "price": "89,99", "discount": 55, "affiliate_url": f"https://www.amazon.fr/dp/B000TEST00?tag={AFFILIATE_TAG}", "amazon_url": "https://www.amazon.fr/dp/B000TEST00", "asin": "B000TEST00", "source_link": "#", "published_at": paris_now().replace(tzinfo=None), "old_price_source": "amazon"}
     test_image = "https://images.unsplash.com/photo-1505740420928-5e560c06d30e?w=800"
     await update.message.reply_text("🧪 Test complet lancé (Telegram + FB + Insta)...")
     tg_ok = False
@@ -2297,7 +2410,8 @@ async def auto_scan_job(context: ContextTypes.DEFAULT_TYPE):
     try:
         stats = new_scan_stats()
         deals = await _run_scan_async(stats)
-        print(f"→ {len(deals)} deal(s) niche trouvé(s) sur {len(RSS_URLS)} flux (fallback Dealabs={stats['old_price_from_dealabs']})", flush=True)
+        rr = stats["reject_reasons"]
+        print(f"→ {len(deals)} deal(s) niche trouvé(s) sur {len(RSS_URLS)} flux (amazon_missing={rr['amazon_price_missing']}, mismatch={rr['price_mismatch']}, fallback_dealabs={stats['old_price_from_dealabs']})", flush=True)
         for deal in deals[:15]: await send_deal_to_moderation(context, deal)
     except Exception as e: print(f"❌ auto-scan : {e}", flush=True)
     finally:
@@ -2383,9 +2497,9 @@ def main():
     os.makedirs(DEAL_IMAGES_DIR, exist_ok=True)
     threading.Thread(target=run_health_server, daemon=True).start()
     cld_ok = init_cloudinary()
-    print(f"🤖 FlashDeal v1.4.11 (Webhook) en écoute... (curl_cffi: {'✅' if HAS_CURL_CFFI else '❌ fallback requests'})", flush=True)
+    print(f"🤖 FlashDeal v1.4.12 (Webhook) en écoute... (curl_cffi: {'✅' if HAS_CURL_CFFI else '❌ fallback requests'})", flush=True)
     print(f"☁️ Cloudinary : {'✅ ' + CLOUDINARY_CLOUD_NAME if cld_ok else '❌ non configuré (repli /tmp)'}", flush=True)
-    print(f"⚡ Optimisations : max {MAX_ITEMS_PER_FEED} items/flux, seuil remise {MIN_DISCOUNT_PCT}%, scan parallèle x{SCAN_CONCURRENCY}, pré-filtre assoupli + fallback Dealabs", flush=True)
+    print(f"⚡ Optimisations : max {MAX_ITEMS_PER_FEED} items/flux, seuil {MIN_DISCOUNT_PCT}%, scan x{SCAN_CONCURRENCY}, Amazon obligatoire + fallback Dealabs croisé (±{PRICE_MISMATCH_TOLERANCE}€)", flush=True)
     db_init()
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_ok = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
@@ -2399,6 +2513,7 @@ def main():
     app = ApplicationBuilder().token(TOKEN).request(request).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("help", help_cmd))
+    app.add_handler(CommandHandler("diag_price", diag_price_cmd))
     app.add_handler(CommandHandler("reset_scan", reset_scan_cmd))
     app.add_handler(CommandHandler("stats", stats_cmd))
     app.add_handler(CommandHandler("scan", scan_cmd))
