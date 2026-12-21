@@ -1950,10 +1950,7 @@ def parse_feed(url: str, stats: dict | None = None) -> list[dict]:
                 stats["no_amazon"] += 1
                 stats["prefiltered"] += 1
             continue
-        merchant = get_merchant_from_entry(entry)
-        if merchant and "amazon" not in merchant:
-            if stats is not None: stats["no_amazon"] += 1
-            continue
+        
         amazon_url = extract_amazon_link(entry, scrape_fallback=(not is_camel), stats=stats)
         if not amazon_url:
             if stats is not None: stats["no_amazon"] += 1
