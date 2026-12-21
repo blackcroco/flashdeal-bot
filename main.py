@@ -83,11 +83,12 @@ BANNER_URL = "https://raw.githubusercontent.com/blackcroco/flashdeal-bot/main/Ba
 
 DEAL_IMAGES_DIR = "/tmp/deal_images"
 
-# ---------- OPTIMISATIONS v1.4.4-webhook ----------
+# ---------- OPTIMISATIONS v1.4.6-webhook ----------
 MAX_ITEMS_PER_FEED = 25
 MAX_ITEMS_CAMELCAMEL = 20
 FETCH_TIMEOUT = 6
 SCAN_LOCK_TIMEOUT_SEC = 600
+SCAN_CONCURRENCY = 4
 _scan_running = False
 _scan_started_at = 0.0
 _cloudinary_ready = False
@@ -131,7 +132,6 @@ RSS_URLS = [
 ]
 
 NICHE_KEYWORDS = [
-    # Maison / Déco / Mobilier
     "maison", "déco", "deco", "décoration", "decoration", "intérieur", "interieur",
     "meuble", "canapé", "canape", "fauteuil", "chaise", "table", "commode",
     "armoire", "étagère", "etagere", "bibliothèque", "bibliotheque", "buffet",
@@ -154,7 +154,6 @@ NICHE_KEYWORDS = [
     "parfum d'intérieur", "encens", "plante artificielle", "fleurs artificielles", "cache-pot",
     "papier peint", "stickers muraux", "décor mural", "decor mural", "lambris",
     "linge de maison", "serviette", "serviette de bain", "nappe", "set de table",
-    # Cuisine / Arts culinaires
     "cuisine", "ustensile", "vaisselle", "casserole", "poêle", "poele", "sauteuse",
     "faitout", "marmite", "cocotte", "wok", "plancha", "crêpière", "crepiere",
     "raclette", "fondue", "pierrade", "couteau", "couteaux", "planche à découper",
@@ -173,7 +172,6 @@ NICHE_KEYWORDS = [
     "boîte hermétique", "boite hermetique", "bocal", "pot à épices", "égouttoir", "egouttoir",
     "poubelle", "composteur", "torchon", "éponge", "essuie-tout", "tablier",
     "électroménager", "electromenager", "petit électroménager", "petit electromenager",
-    # Beauté / Hygiène / Soins
     "beauté", "beaute", "parfum", "eau de toilette", "eau de parfum",
     "crème", "creme", "crème visage", "crème corps", "soin", "cosmétique", "cosmetique",
     "lotion", "gel douche", "savon", "shampoing", "shampooing", "après-shampoing",
@@ -193,7 +191,6 @@ NICHE_KEYWORDS = [
     "crème mains", "creme mains", "baume à lèvres", "baume a levres", "skincare",
     "hygiène", "hygiene", "coupe menstruelle", "serviette hygiénique", "lingettes",
     "coffret beauté", "coffret parfum", "soin visage", "soin corps", "cosmétique bio",
-    # Jardin / Bricolage
     "jardin", "jardinage", "potager", "arrosage", "arroseur", "arrosoir", "tuyau d'arrosage",
     "serre", "salon de jardin", "table de jardin", "chaise de jardin", "bain de soleil",
     "hamac", "parasol", "tonnelle", "pergola", "barbecue", "fumoir",
@@ -1210,6 +1207,20 @@ class HealthHandler(BaseHTTPRequestHandler):
 <link rel="icon" href="{LOGO_URL}">
 <meta name="google-site-verification" content="sPk23--wXuZkga2M-fwihUTFhuTdld6n52zuwI0QanY" />
 <meta name="msvalidate.01" content="6879C874A2116CFCD326D9BF0EA40261" />
+<script type="application/ld+json">
+{{
+  "@context": "https://schema.org",
+  "@type": "Organization",
+  "name": "FlashDeal",
+  "url": "{SITE_URL}",
+  "logo": "{LOGO_URL}",
+  "sameAs": [
+    "{TELEGRAM_URL}",
+    "{FACEBOOK_URL}",
+    "{INSTAGRAM_URL}"
+  ]
+}}
+</script>
 <style>
     * {{ box-sizing: border-box; margin: 0; padding: 0; }}
     html {{ scroll-behavior: smooth; }}
@@ -1835,13 +1846,8 @@ def parse_feed(url: str, stats: dict | None = None) -> list[dict]:
                         if op:
                             old_p = op.replace(".", ",")
                             break
-                if not old_p and m0.get("discount") and new_p:
-                    try:
-                        disc_pct_raw = int(float(str(m0["discount"]).replace("%", "").strip()))
-                        if 0 < disc_pct_raw < 100:
-                            n = float(new_p.replace(",", "."))
-                            old_p = f"{n / (1 - disc_pct_raw / 100):.2f}".replace(".", ",")
-                    except (ValueError, ZeroDivisionError): pass
+                # ⚠️ v1.4.6 : on n'invente PLUS old_p à partir de discount
+                # (causait des prix barrés faux comme 589,99 € au lieu de 299,99 €)
         except Exception: pass
 
         if is_dealabs:
@@ -1890,22 +1896,43 @@ def parse_feed(url: str, stats: dict | None = None) -> list[dict]:
 def parse_all_feeds(stats: dict | None = None) -> list[dict]:
     all_deals = []
     seen_ids = set()
-    for url in RSS_URLS:
-        try:
-            print(f"🔎 Scan de {url}", flush=True)
-            feed = feedparser.parse(url)
-            n_entries = len(feed.entries) if hasattr(feed, "entries") else 0
-            if n_entries == 0:
-                if stats is not None: stats["flux_empty"].append(url)
-                print(f"⚠️ Flux vide : {url}", flush=True)
-            else:
-                if stats is not None: stats["flux_ok"] += 1
-            deals = parse_feed(url, stats)
-            for d in deals:
+
+    async def _scan_one(url: str, sem: asyncio.Semaphore):
+        async with sem:
+            try:
+                print(f"🔎 Scan de {url}", flush=True)
+                feed = feedparser.parse(url)
+                n_entries = len(feed.entries) if hasattr(feed, "entries") else 0
+                if n_entries == 0:
+                    if stats is not None: stats["flux_empty"].append(url)
+                    print(f"⚠️ Flux vide : {url}", flush=True)
+                else:
+                    if stats is not None: stats["flux_ok"] += 1
+                deals = await asyncio.to_thread(parse_feed, url, stats)
+                return deals
+            except Exception as e:
+                if stats is not None: stats["flux_error"].append(f"{url} ({e})")
+                print(f"⚠️ Erreur flux {url} : {e}", flush=True)
+                return []
+
+    async def _run():
+        sem = asyncio.Semaphore(SCAN_CONCURRENCY)
+        tasks = [_scan_one(url, sem) for url in RSS_URLS]
+        return await asyncio.gather(*tasks, return_exceptions=True)
+
+    try:
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        results = loop.run_until_complete(_run())
+        loop.close()
+    except Exception as e:
+        print(f"⚠️ Erreur scan parallèle : {e}", flush=True)
+        results = []
+
+    for res in results:
+        if isinstance(res, list):
+            for d in res:
                 if d["id"] not in seen_ids: seen_ids.add(d["id"]); all_deals.append(d)
-        except Exception as e:
-            if stats is not None: stats["flux_error"].append(f"{url} ({e})")
-            print(f"⚠️ Erreur flux {url} : {e}", flush=True)
     return all_deals
 
 # ---------- ENVOI DEALS ----------
@@ -1942,7 +1969,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     cld_status = "✅" if _cloudinary_ready else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v1.4.4 (Webhook)</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v1.4.6 (Webhook)</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"☁️ Cloudinary : {cld_status}\n"
@@ -1961,7 +1988,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/test — test complet sur Telegram + Facebook + Instagram\n"
         "/cancel — vide la file d'attente\n\n"
         "🤖 <b>Auto</b> : urgents immédiats, standards 8-10/12-14/18-20h, max 5/jour, validité 4h\n"
-        "☁️ <b>v1.4.4</b> : +6 flux (beauté/cuisine/mobilier), db_inc_stat corrigé, diagnostic flux",
+        "☁️ <b>v1.4.6</b> : +prix barré fiable, scan parallèle (4 flux), bienvenue DM silencieuse, Schema.org",
         parse_mode=ParseMode.HTML)
 
 async def reset_scan_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -2178,7 +2205,11 @@ async def on_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await context.bot.send_message(chat_id=user.id, text=WELCOME_TEXT, parse_mode=ParseMode.HTML)
                 print(f"👋 Bienvenue DM envoyé à {user.first_name} ({user.id})", flush=True)
             except Exception as e:
-                print(f"⚠️ Bienvenue DM échoué pour {user.id} : {e}", flush=True)
+                # v1.4.6 : Forbidden = l'utilisateur n'a jamais démarré le bot en privé → normal
+                if "Forbidden" in str(e) or "can't initiate" in str(e).lower():
+                    print(f"ℹ️ Bienvenue DM ignoré pour {user.id} (n'a pas /start le bot)", flush=True)
+                else:
+                    print(f"⚠️ Bienvenue DM échoué pour {user.id} : {e}", flush=True)
     except Exception as e:
         print(f"⚠️ on_chat_member : {e}", flush=True)
 
@@ -2280,9 +2311,9 @@ def main():
     os.makedirs(DEAL_IMAGES_DIR, exist_ok=True)
     threading.Thread(target=run_health_server, daemon=True).start()
     cld_ok = init_cloudinary()
-    print(f"🤖 FlashDeal v1.4.4 (Webhook) en écoute... (curl_cffi: {'✅' if HAS_CURL_CFFI else '❌ fallback requests'})", flush=True)
+    print(f"🤖 FlashDeal v1.4.6 (Webhook) en écoute... (curl_cffi: {'✅' if HAS_CURL_CFFI else '❌ fallback requests'})", flush=True)
     print(f"☁️ Cloudinary : {'✅ ' + CLOUDINARY_CLOUD_NAME if cld_ok else '❌ non configuré (repli /tmp)'}", flush=True)
-    print(f"⚡ Optimisations : max {MAX_ITEMS_PER_FEED} items/flux, timeout {FETCH_TIMEOUT}s, scan thread séparé", flush=True)
+    print(f"⚡ Optimisations : max {MAX_ITEMS_PER_FEED} items/flux, timeout {FETCH_TIMEOUT}s, scan parallèle x{SCAN_CONCURRENCY}", flush=True)
     db_init()
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_ok = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
