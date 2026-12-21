@@ -1817,7 +1817,6 @@ def get_amazon_og_image(amazon_url: str, asin: str = "") -> str | None:
             og = soup.find("meta", attrs={"property": "og:image"})
             if og and og.get("content"): return upgrade_amazon_image_url(og["content"])
     except Exception as e: print(f"⚠️ get_amazon_og_image : {e}", flush=True)
-    if asin: return f"https://images-na.ssl-images-amazon.com/images/I/{asin}._AC_SL1500_.jpg"
     return None
 
 def get_entry_image(entry) -> str | None:
