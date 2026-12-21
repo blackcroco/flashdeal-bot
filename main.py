@@ -83,7 +83,7 @@ BANNER_URL = "https://raw.githubusercontent.com/blackcroco/flashdeal-bot/main/Ba
 
 DEAL_IMAGES_DIR = "/tmp/deal_images"
 
-# ---------- OPTIMISATIONS v1.4.8-webhook ----------
+# ---------- OPTIMISATIONS v1.4.9-webhook ----------
 MAX_ITEMS_PER_FEED = 25
 MAX_ITEMS_CAMELCAMEL = 20
 FETCH_TIMEOUT = 6
@@ -129,6 +129,9 @@ RSS_URLS = [
     "https://fr.camelcamelcamel.com/top_drops/feed?bn=parfum-beaute&d=1&i=7&s=relative&t=recent",
     "https://fr.camelcamelcamel.com/top_drops/feed?bn=gros-electromenager&d=1&i=7&s=relative&t=recent",
     "https://fr.camelcamelcamel.com/top_drops/feed?bn=bricolage&d=1&i=7&s=relative&t=recent",
+    "https://fr.camelcamelcamel.com/top_drops/feed?bn=meubles&d=1&i=7&s=relative&t=recent",
+    "https://fr.camelcamelcamel.com/top_drops/feed?bn=linge-de-maison&d=1&i=7&s=relative&t=recent",
+    "https://fr.camelcamelcamel.com/top_drops/feed?bn=cuisine&d=1&i=7&s=relative&t=recent",
 ]
 
 NICHE_KEYWORDS = [
@@ -313,6 +316,7 @@ def new_scan_stats() -> dict:
         "flux_ok": 0,
         "flux_empty": [],
         "flux_error": [],
+        "prefiltered": 0,
         "reject_reasons": {
             "blacklisted": 0,
             "no_niche_kw": 0,
@@ -1456,6 +1460,34 @@ def get_merchant_from_entry(entry) -> str:
     except Exception: pass
     return ""
 
+def _entry_mentions_amazon(entry) -> bool:
+    """v1.4.9 : pré-filtre — vérifie si l'entrée mentionne Amazon avant de scraper."""
+    texts = [
+        entry.get("link", "") or "",
+        entry.get("summary", "") or "",
+        entry.get("description", "") or "",
+        entry.get("guid", "") or "",
+    ]
+    try:
+        merchants = entry.get("pepper_merchant")
+        if isinstance(merchants, list):
+            for m in merchants:
+                if "amazon" in (m.get("name", "") or "").lower():
+                    return True
+        elif isinstance(merchants, dict):
+            if "amazon" in (merchants.get("name", "") or "").lower():
+                return True
+    except Exception: pass
+    try:
+        for tag in entry.get("tags", []):
+            term = (tag.get("term", "") or "").lower()
+            if "amazon" in term: return True
+    except Exception: pass
+    for t in texts:
+        if "amazon" in t.lower() or "amzn" in t.lower():
+            return True
+    return False
+
 def _extract_redirect_target(url: str) -> str | None:
     if not url:
         return None
@@ -1559,7 +1591,6 @@ def extract_amazon_link(entry, scrape_fallback: bool = True, stats: dict | None 
     return None
 
 def extract_prices_from_text(text: str) -> tuple[str | None, str | None]:
-    """v1.4.8 : ne prend old_price QUE sur marqueurs explicites."""
     if not text: return None, None
     decoded = html.unescape(text)
 
@@ -1793,6 +1824,12 @@ def parse_feed(url: str, stats: dict | None = None) -> list[dict]:
     deals = []
     for entry in entries:
         if stats is not None: stats["total"] += 1
+        # v1.4.9 : pré-filtre Amazon AVANT tout scrape
+        if not is_camel and not _entry_mentions_amazon(entry):
+            if stats is not None:
+                stats["no_amazon"] += 1
+                stats["prefiltered"] += 1
+            continue
         merchant = get_merchant_from_entry(entry)
         if merchant and "amazon" not in merchant:
             if stats is not None: stats["no_amazon"] += 1
@@ -1845,13 +1882,11 @@ def parse_feed(url: str, stats: dict | None = None) -> list[dict]:
                             break
         except Exception: pass
 
-        # v1.4.8 : pour Dealabs, SEUL Amazon fait foi pour old_price
         if is_dealabs:
             amz_old, amz_new = scrape_amazon_prices(amazon_url)
             if amz_old and amz_new:
                 old_p = amz_old
                 new_p = amz_new
-            # ❌ Pas de fallback Dealabs : si Amazon n'a pas de prix barré, old_p reste None → rejet
 
         if not old_p and not is_camel and not is_dealabs:
             old_amz, new_amz = scrape_amazon_prices(amazon_url)
@@ -1962,7 +1997,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     cld_status = "✅" if _cloudinary_ready else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v1.4.8 (Webhook)</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v1.4.9 (Webhook)</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"☁️ Cloudinary : {cld_status}\n"
@@ -1981,7 +2016,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/test — test complet sur Telegram + Facebook + Instagram\n"
         "/cancel — vide la file d'attente\n\n"
         "🤖 <b>Auto</b> : urgents immédiats, standards 8-10/12-14/18-20h, max 5/jour, validité 4h\n"
-        "☁️ <b>v1.4.8</b> : prix barré 100 % Amazon (fini les faux prix Dealabs), scan parallèle x4",
+        "☁️ <b>v1.4.9</b> : pré-filtre Amazon avant scrape, 22 flux (13 Dealabs + 9 CC)",
         parse_mode=ParseMode.HTML)
 
 async def reset_scan_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -2303,9 +2338,9 @@ def main():
     os.makedirs(DEAL_IMAGES_DIR, exist_ok=True)
     threading.Thread(target=run_health_server, daemon=True).start()
     cld_ok = init_cloudinary()
-    print(f"🤖 FlashDeal v1.4.8 (Webhook) en écoute... (curl_cffi: {'✅' if HAS_CURL_CFFI else '❌ fallback requests'})", flush=True)
+    print(f"🤖 FlashDeal v1.4.9 (Webhook) en écoute... (curl_cffi: {'✅' if HAS_CURL_CFFI else '❌ fallback requests'})", flush=True)
     print(f"☁️ Cloudinary : {'✅ ' + CLOUDINARY_CLOUD_NAME if cld_ok else '❌ non configuré (repli /tmp)'}", flush=True)
-    print(f"⚡ Optimisations : max {MAX_ITEMS_PER_FEED} items/flux, timeout {FETCH_TIMEOUT}s, scan parallèle x{SCAN_CONCURRENCY}", flush=True)
+    print(f"⚡ Optimisations : max {MAX_ITEMS_PER_FEED} items/flux, timeout {FETCH_TIMEOUT}s, scan parallèle x{SCAN_CONCURRENCY}, pré-filtre Amazon actif", flush=True)
     db_init()
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_ok = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
