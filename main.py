@@ -84,7 +84,7 @@ BANNER_URL = "https://raw.githubusercontent.com/blackcroco/flashdeal-bot/main/Ba
 
 DEAL_IMAGES_DIR = "/tmp/deal_images"
 
-# ---------- OPTIMISATIONS v1.4.13-webhook ----------
+# ---------- OPTIMISATIONS v1.4.14-webhook ----------
 MAX_ITEMS_PER_FEED = 40
 MAX_ITEMS_CAMELCAMEL = 20
 FETCH_TIMEOUT = 8
@@ -92,6 +92,7 @@ SCAN_LOCK_TIMEOUT_SEC = 600
 SCAN_CONCURRENCY = 4
 MIN_DISCOUNT_PCT = 9
 PRICE_MISMATCH_TOLERANCE = 2.0
+OLD_PRICE_RATIO_MAX = 10.0
 AMAZON_RETRY_PROFILES = ["chrome124", "chrome120", "chrome131", "safari17_0", "firefox133"]
 AMAZON_USER_AGENTS = [
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
@@ -106,6 +107,7 @@ _cloudinary_ready = False
 _ptb_app = None
 _ptb_loop = None
 _last_amazon_profile_used = None
+_last_amazon_strategy_used = None
 
 def init_cloudinary() -> bool:
     global _cloudinary_ready
@@ -317,7 +319,7 @@ KNOWN_BRANDS = [
     "braun", "oral-b", "oralb", "gillette", "babyliss", "remington",
     "calor", "vital", "beko", "candy", "haier", "hisense", "tcl", "huawei",
     "oppo", "oneplus", "google", "ring", "eufy", "roborock", "alienware",
-    "wellent", "mova", "ninja", "dreo", "cecotec", "comfee", "nyx",
+    "wellent", "mova", "ninja", "dreo", "cecotec", "comfee", "nyx", "nyescasa", "dercos",
 ]
 
 def new_scan_stats() -> dict:
@@ -1438,7 +1440,7 @@ def run_health_server():
     print(f"🌐 Serveur HTTP + Webhook en écoute sur 0.0.0.0:{PORT} (route {WEBHOOK_PATH})", flush=True)
     server.serve_forever()
 
-# ---------- HELPERS AMAZON v1.4.13 ----------
+# ---------- HELPERS AMAZON v1.4.14 ----------
 def _amazon_headers(ua: str | None = None) -> dict:
     if not ua:
         ua = random.choice(AMAZON_USER_AGENTS)
@@ -1482,10 +1484,7 @@ def fetch_url_smart(url: str, timeout: int = FETCH_TIMEOUT, allow_redirects: boo
     if HAS_CURL_CFFI:
         try:
             kwargs = {"timeout": timeout, "headers": headers, "allow_redirects": allow_redirects}
-            if impersonate:
-                kwargs["impersonate"] = impersonate
-            else:
-                kwargs["impersonate"] = "chrome"
+            kwargs["impersonate"] = impersonate or "chrome"
             return cffi_requests.get(url, **kwargs)
         except Exception as e:
             print(f"⚠️ curl_cffi échoué ({e}) → fallback requests", flush=True)
@@ -1523,7 +1522,6 @@ def get_merchant_from_entry(entry) -> str:
     return ""
 
 def _entry_mentions_amazon(entry) -> bool:
-    """v1.4.13 : pré-filtre assoupli."""
     try:
         merchants = entry.get("pepper_merchant")
         if isinstance(merchants, list):
@@ -1721,59 +1719,59 @@ def _parse_price_txt(txt: str) -> str | None:
     except Exception:
         return None
 
-def _extract_prices_from_html(text: str) -> tuple[str | None, str | None]:
-    """Extrait (old_price, new_price) via 5 stratégies en cascade."""
+def _extract_prices_from_html(text: str) -> tuple[str | None, str | None, str]:
+    """v1.4.14 : sélecteurs RESTREINTS aux blocs produit principal.
+    Pas de parsing large. Retourne (old, new, strategy_used)."""
     soup = BeautifulSoup(text, "lxml")
 
-    # 1. Sélecteurs CSS classiques
-    old_sels = [
-        "span.a-price.a-text-price[data-a-strike='true'] span.a-offscreen",
-        "span.a-price.a-text-price span.a-offscreen",
-        "span.basisPrice span.a-offscreen",
-        "span.a-text-price span.a-offscreen",
-    ]
-    new_sels = [
-        "span.a-price[data-a-color='price'] span.a-offscreen",
-        "span.priceToPay span.a-offscreen",
-        "span#price_inside_buybox",
-        "span#priceblock_ourprice",
-        "span#priceblock_dealprice",
-        "span.apexPriceToPay span.a-offscreen",
-        "div#corePriceDisplay_desktop_feature_div span.a-price span.a-offscreen",
-    ]
-    old_p = None
-    for sel in old_sels:
-        el = soup.select_one(sel)
-        if el:
-            p = _parse_price_txt(el.get_text(strip=True))
-            if p: old_p = p; break
-    new_p = None
-    for sel in new_sels:
-        el = soup.select_one(sel)
-        if el:
-            p = _parse_price_txt(el.get_text(strip=True))
-            if p: new_p = p; break
-    if new_p and old_p:
-        return old_p, new_p
-    if new_p and not old_p:
-        return None, new_p
+    # --- Blocs produit principal (dans l'ordre de priorité) ---
+    # On cherche uniquement dans les conteneurs fiables de la fiche produit.
+    product_containers = []
+    for cid in ("corePriceDisplay_desktop_feature_div", "corePrice_feature_div", "apex_desktop",
+                "price", "price_inside_buybox", "buybox", "centerCol"):
+        el = soup.find(id=cid)
+        if el: product_containers.append(el)
 
-    # 2. Parsing large : tous les a-offscreen avec €
-    prices_found = []
-    for el in soup.select("span.a-offscreen"):
-        txt = el.get_text(strip=True)
-        if "€" in txt:
-            p = _parse_price_txt(txt)
-            if p:
-                try: prices_found.append((float(p.replace(",", ".")), p))
-                except ValueError: pass
-    if prices_found:
-        prices_found.sort(key=lambda x: x[0])
-        if len(prices_found) >= 2:
-            return prices_found[-1][1], prices_found[0][1]
-        return None, prices_found[0][1]
+    def _find_prices_in(container):
+        """Cherche (old, new) dans un conteneur restreint. Retourne (old, new, strategy)."""
+        if not container: return None, None, ""
+        # 1. Prix barré
+        old_sels = [
+            "span.a-price.a-text-price[data-a-strike='true'] span.a-offscreen",
+            "span.a-price.a-text-price span.a-offscreen",
+            "span.basisPrice span.a-offscreen",
+            "span.a-text-price span.a-offscreen",
+        ]
+        old_p = None
+        for sel in old_sels:
+            el = container.select_one(sel)
+            if el:
+                p = _parse_price_txt(el.get_text(strip=True))
+                if p: old_p = p; break
+        # 2. Prix actuel
+        new_sels = [
+            "span.a-price[data-a-color='price'] span.a-offscreen",
+            "span.priceToPay span.a-offscreen",
+            "span#price_inside_buybox",
+            "span#priceblock_ourprice",
+            "span#priceblock_dealprice",
+            "span.apexPriceToPay span.a-offscreen",
+            "span.a-price span.a-offscreen",
+        ]
+        new_p = None
+        for sel in new_sels:
+            el = container.select_one(sel)
+            if el:
+                p = _parse_price_txt(el.get_text(strip=True))
+                if p: new_p = p; break
+        return old_p, new_p, "css"
 
-    # 3. JSON-LD
+    for container in product_containers:
+        old_p, new_p, strat = _find_prices_in(container)
+        if new_p:
+            return old_p, new_p, f"css:{container.get('id')}"
+
+    # --- Stratégie JSON-LD (fiable) ---
     try:
         for script in soup.find_all("script", type="application/ld+json"):
             raw = script.string or script.get_text() or ""
@@ -1791,56 +1789,74 @@ def _extract_prices_from_html(text: str) -> tuple[str | None, str | None]:
                     p = offers.get("price") or offers.get("lowPrice")
                     if p:
                         sp = _parse_price_txt(str(p))
-                        if sp: return None, sp
+                        if sp: return None, sp, "jsonld"
     except Exception:
         pass
 
-    # 4. Meta tags
+    # --- Stratégie meta tags ---
     for prop in ("product:price:amount", "og:price:amount", "product:sale_price:amount"):
         meta = soup.find("meta", attrs={"property": prop}) or soup.find("meta", attrs={"name": prop})
         if meta and meta.get("content"):
             p = _parse_price_txt(meta["content"])
-            if p: return None, p
+            if p: return None, p, "meta"
 
-    # 5. Regex brut sur le texte
+    # --- Stratégie regex bornée (UNIQUEMENT dans #centerCol) ---
+    center = soup.find(id="centerCol")
+    if center:
+        try:
+            raw_text = center.get_text(" ")
+            candidates = []
+            for m in re.finditer(r"(\d+(?:[.,]\d{2})?)\s*€", raw_text):
+                v = _parse_price_txt(m.group(1))
+                if v:
+                    try: candidates.append((float(v.replace(",", ".")), v))
+                    except ValueError: pass
+            if candidates:
+                candidates.sort(key=lambda x: x[0])
+                if len(candidates) >= 2:
+                    return candidates[-1][1], candidates[0][1], "regex_centerCol"
+                return None, candidates[0][1], "regex_centerCol"
+        except Exception:
+            pass
+
+    return None, None, "none"
+
+def _sanitize_prices(old_p: str | None, new_p: str | None) -> tuple[str | None, str | None]:
+    """v1.4.14 : sanity check old > new × 10 → old=None."""
+    if not old_p or not new_p:
+        return old_p, new_p
     try:
-        raw_text = soup.get_text(" ")
-        candidates = []
-        for m in re.finditer(r"(\d+(?:[.,]\d{2})?)\s*€", raw_text):
-            v = _parse_price_txt(m.group(1))
-            if v:
-                try: candidates.append((float(v.replace(",", ".")), v))
-                except ValueError: pass
-        if candidates:
-            candidates.sort(key=lambda x: x[0])
-            if len(candidates) >= 2:
-                return candidates[-1][1], candidates[0][1]
-            return None, candidates[0][1]
-    except Exception:
-        pass
+        o = float(old_p.replace(",", "."))
+        n = float(new_p.replace(",", "."))
+        if n <= 0: return None, new_p
+        if o > n * OLD_PRICE_RATIO_MAX:
+            return None, new_p
+        if o < n:
+            return None, new_p  # old < new → incohérent, on jette old
+    except ValueError:
+        return None, new_p
+    return old_p, new_p
 
-    return None, None
-
-def _scrape_amazon_once(amazon_url: str, impersonate: str, ua: str) -> tuple[str | None, str | None, str]:
-    """Une tentative de scrape. Retourne (old_price, new_price, status)."""
+def _scrape_amazon_once(amazon_url: str, impersonate: str, ua: str) -> tuple[str | None, str | None, str, str]:
+    """Une tentative de scrape. Retourne (old_price, new_price, status, strategy)."""
     try:
         r = fetch_url_smart(amazon_url, timeout=FETCH_TIMEOUT, for_amazon=True, impersonate=impersonate, ua=ua)
         status = getattr(r, "status_code", 0)
         text = getattr(r, "text", "") or ""
         if status != 200:
-            return None, None, f"http_{status}"
+            return None, None, f"http_{status}", ""
         if _is_amazon_blocked(text):
-            return None, None, f"blocked_len{len(text)}"
-        old_p, new_p = _extract_prices_from_html(text)
+            return None, None, f"blocked_len{len(text)}", ""
+        old_p, new_p, strat = _extract_prices_from_html(text)
+        old_p, new_p = _sanitize_prices(old_p, new_p)
         if new_p:
-            return old_p, new_p, "ok"
-        return None, None, f"no_price_len{len(text)}"
+            return old_p, new_p, "ok", strat
+        return None, None, f"no_price_len{len(text)}", strat
     except Exception as e:
-        return None, None, f"exc_{type(e).__name__}"
+        return None, None, f"exc_{type(e).__name__}", ""
 
 def scrape_amazon_prices(amazon_url: str) -> tuple[str | None, str | None]:
-    """v1.4.13 : multi-stratégies avec rotation profils + UA + retry."""
-    global _last_amazon_profile_used
+    global _last_amazon_profile_used, _last_amazon_strategy_used
     if "amazon." not in amazon_url:
         return None, None
 
@@ -1854,11 +1870,12 @@ def scrape_amazon_prices(amazon_url: str) -> tuple[str | None, str | None]:
     for url in urls_to_try:
         for idx, prof in enumerate(AMAZON_RETRY_PROFILES):
             ua = AMAZON_USER_AGENTS[idx % len(AMAZON_USER_AGENTS)]
-            old_p, new_p, status = _scrape_amazon_once(url, prof, ua)
+            old_p, new_p, status, strat = _scrape_amazon_once(url, prof, ua)
             last_status = status
             if new_p:
                 _last_amazon_profile_used = prof
-                print(f"✅ Amazon OK ({prof}, {status}) : old={old_p} new={new_p} ({url[:50]})", flush=True)
+                _last_amazon_strategy_used = strat
+                print(f"✅ Amazon OK ({prof}, {status}, {strat}) : old={old_p} new={new_p} ({url[:50]})", flush=True)
                 return old_p, new_p
             if "blocked" in status or "http_503" in status or "http_429" in status:
                 time.sleep(random.uniform(0.8, 2.0))
@@ -1934,7 +1951,7 @@ def matches_niche(deal: dict, stats: dict | None = None) -> bool:
         n = float(deal["price"].replace(",", "."))
         if n > 0 and o > 0:
             ratio = o / n
-            if ratio > 10:
+            if ratio > OLD_PRICE_RATIO_MAX:
                 if reasons is not None: reasons["absurd_old_price"] += 1
                 return False
     except ValueError:
@@ -2052,6 +2069,7 @@ def parse_feed(url: str, stats: dict | None = None) -> list[dict]:
             if cc_new: new_p = cc_new
             if cc_disc is not None: discount_pct = cc_disc
             title = clean_camelcamel_title(raw_title)
+            old_p, new_p = _sanitize_prices(old_p, new_p)
         else:
             dealabs_old = None
             dealabs_new = None
@@ -2110,6 +2128,7 @@ def parse_feed(url: str, stats: dict | None = None) -> list[dict]:
                 if stats is not None:
                     stats["reject_reasons"]["missing_old_price"] += 1
                 continue
+            old_p, new_p = _sanitize_prices(old_p, new_p)
 
         discount = discount_pct
         if discount is None and old_p and new_p:
@@ -2219,7 +2238,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     cld_status = "✅" if _cloudinary_ready else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v1.4.13 (Webhook)</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v1.4.14 (Webhook)</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"☁️ Cloudinary : {cld_status}\n"
@@ -2238,7 +2257,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/stats — statistiques des clics (admin uniquement)\n"
         "/test — test complet sur Telegram + Facebook + Instagram (⚠️ publie partout)\n"
         "/cancel — vide la file d'attente\n\n"
-        f"🤖 <b>v1.4.13</b> : scraper Amazon multi-profils + multi-stratégies, Amazon obligatoire, fallback Dealabs croisé (±{PRICE_MISMATCH_TOLERANCE}€), seuil {MIN_DISCOUNT_PCT}%, {MAX_ITEMS_PER_FEED} items/flux, {len(RSS_URLS)} flux",
+        f"🤖 <b>v1.4.14</b> : scraper Amazon multi-profils, sélecteurs restreints + JSON-LD + meta + regex bornée, sanity check old>new×{OLD_PRICE_RATIO_MAX}, fallback Dealabs croisé (±{PRICE_MISMATCH_TOLERANCE}€), seuil {MIN_DISCOUNT_PCT}%",
         parse_mode=ParseMode.HTML)
 
 async def diag_price_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -2263,10 +2282,11 @@ async def diag_price_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         old_p, new_p = scrape_amazon_prices(amazon_url)
         img = get_amazon_og_image(amazon_url, asin=asin)
         lines = [
-            f"🧪 <b>Diagnostic Amazon v1.4.13</b>",
+            f"🧪 <b>Diagnostic Amazon v1.4.14</b>",
             f"ASIN : <code>{asin}</code>",
             f"URL : <code>{amazon_url}</code>",
             f"Profil curl_cffi OK : <b>{_last_amazon_profile_used or '❌'}</b>",
+            f"Stratégie extraction : <b>{_last_amazon_strategy_used or '❌'}</b>",
             "",
             f"💰 Prix actuel scrapé : <b>{new_p or '❌ None'}</b>",
             f"🏷️ Prix barré scrapé : <b>{old_p or '❌ None'}</b>",
@@ -2325,7 +2345,7 @@ async def scan_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         deals = await _run_scan_async(stats)
         rr = stats["reject_reasons"]
         diag_lines = [
-            f"📊 <b>Diagnostic scan v1.4.13</b>\n",
+            f"📊 <b>Diagnostic scan v1.4.14</b>\n",
             f"📥 Entrées RSS lues : {stats['total']}",
             f"🔗 Sans lien Amazon : {stats['no_amazon']}",
             f"↪️ Liens résolus : {stats['resolved_redirects']}",
@@ -2619,9 +2639,9 @@ def main():
     os.makedirs(DEAL_IMAGES_DIR, exist_ok=True)
     threading.Thread(target=run_health_server, daemon=True).start()
     cld_ok = init_cloudinary()
-    print(f"🤖 FlashDeal v1.4.13 (Webhook) en écoute... (curl_cffi: {'✅' if HAS_CURL_CFFI else '❌ fallback requests'})", flush=True)
+    print(f"🤖 FlashDeal v1.4.14 (Webhook) en écoute... (curl_cffi: {'✅' if HAS_CURL_CFFI else '❌ fallback requests'})", flush=True)
     print(f"☁️ Cloudinary : {'✅ ' + CLOUDINARY_CLOUD_NAME if cld_ok else '❌ non configuré (repli /tmp)'}", flush=True)
-    print(f"⚡ Optimisations : max {MAX_ITEMS_PER_FEED} items/flux, seuil {MIN_DISCOUNT_PCT}%, scan x{SCAN_CONCURRENCY}, Amazon multi-profils + multi-stratégies + fallback Dealabs croisé (±{PRICE_MISMATCH_TOLERANCE}€)", flush=True)
+    print(f"⚡ Optimisations : max {MAX_ITEMS_PER_FEED} items/flux, seuil {MIN_DISCOUNT_PCT}%, scan x{SCAN_CONCURRENCY}, Amazon multi-profils + sélecteurs restreints + sanity check old>new×{OLD_PRICE_RATIO_MAX} + fallback Dealabs croisé (±{PRICE_MISMATCH_TOLERANCE}€)", flush=True)
     db_init()
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_ok = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
