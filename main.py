@@ -83,12 +83,13 @@ BANNER_URL = "https://raw.githubusercontent.com/blackcroco/flashdeal-bot/main/Ba
 
 DEAL_IMAGES_DIR = "/tmp/deal_images"
 
-# ---------- OPTIMISATIONS v1.4.10-webhook ----------
-MAX_ITEMS_PER_FEED = 25
+# ---------- OPTIMISATIONS v1.4.11-webhook ----------
+MAX_ITEMS_PER_FEED = 40
 MAX_ITEMS_CAMELCAMEL = 20
 FETCH_TIMEOUT = 6
 SCAN_LOCK_TIMEOUT_SEC = 600
 SCAN_CONCURRENCY = 4
+MIN_DISCOUNT_PCT = 9
 _scan_running = False
 _scan_started_at = 0.0
 _cloudinary_ready = False
@@ -203,6 +204,7 @@ NICHE_KEYWORDS = [
     "souffleur", "tronçonneuse", "tronconneuse", "sécateur", "secateur", "débroussailleuse",
     "engrais", "terreau", "graines", "pot de fleur", "pot de fleurs", "jardinière", "jardiniere",
     "clôture", "cloture", "brise-vue", "chauffage", "radiateur", "poêle à bois", "poele a bois",
+    "ventilateur", "climatiseur", "purificateur d'air", "déshumidificateur", "deshumidificateur",
     "bricolage", "outil", "outillage", "boîte à outils", "boite a outils",
     "perceuse", "perceuse visseuse", "visseuse", "boulonneuse", "meuleuse", "ponceuse",
     "scie", "scie circulaire", "scie sauteuse", "marteau", "tournevis", "clé plate",
@@ -303,7 +305,8 @@ KNOWN_BRANDS = [
     "magimix", "kitchenaid", "smeg", "electrolux", "aeg",
     "braun", "oral-b", "oralb", "gillette", "babyliss", "remington",
     "calor", "vital", "beko", "candy", "haier", "hisense", "tcl", "huawei",
-    "oppo", "oneplus", "google", "ring", "eufy", "roborock", "alienware", "wellent", "mova", "ninja",
+    "oppo", "oneplus", "google", "ring", "eufy", "roborock", "alienware",
+    "wellent", "mova", "ninja", "dreo",
 ]
 
 def new_scan_stats() -> dict:
@@ -317,12 +320,13 @@ def new_scan_stats() -> dict:
         "flux_empty": [],
         "flux_error": [],
         "prefiltered": 0,
+        "old_price_from_dealabs": 0,
         "reject_reasons": {
             "blacklisted": 0,
             "no_niche_kw": 0,
             "no_price": 0,
             "missing_old_price": 0,
-            "discount_lt_10": 0,
+            "discount_lt_9": 0,
             "absurd_old_price": 0,
         },
     }
@@ -1461,7 +1465,7 @@ def get_merchant_from_entry(entry) -> str:
     return ""
 
 def _entry_mentions_amazon(entry) -> bool:
-    """v1.4.10 : pré-filtre STRICT — vérifie uniquement pepper_merchant.name."""
+    """v1.4.11 : pré-filtre ASSOUPLI — merchant OU lien OU contenu Amazon."""
     try:
         merchants = entry.get("pepper_merchant")
         if isinstance(merchants, list):
@@ -1473,6 +1477,16 @@ def _entry_mentions_amazon(entry) -> bool:
                 return True
     except Exception:
         pass
+    link = (entry.get("link", "") or "").lower()
+    if "amazon." in link or "amzn." in link or "a.co/" in link:
+        return True
+    for field in ("summary", "description", "content"):
+        val = entry.get(field, "") or ""
+        if isinstance(val, list):
+            val = " ".join((c.get("value", "") if isinstance(c, dict) else str(c)) for c in val)
+        low = val.lower()
+        if "amazon." in low or "amzn." in low or "amzn.to" in low or "amzn.eu" in low:
+            return True
     return False
 
 def _extract_redirect_target(url: str) -> str | None:
@@ -1578,6 +1592,8 @@ def extract_amazon_link(entry, scrape_fallback: bool = True, stats: dict | None 
     return None
 
 def extract_prices_from_text(text: str) -> tuple[str | None, str | None]:
+    """v1.4.11 : retourne (old_price_dealabs, new_price_dealabs) si trouvés.
+    old_price n'est utilisé QUE comme fallback si Amazon n'a pas fourni de prix barré."""
     if not text: return None, None
     decoded = html.unescape(text)
 
@@ -1739,8 +1755,8 @@ def matches_niche(deal: dict, stats: dict | None = None) -> bool:
     except ValueError:
         pass
     discount = deal.get("discount") or 0
-    if discount < 10:
-        if reasons is not None: reasons["discount_lt_10"] += 1
+    if discount < MIN_DISCOUNT_PCT:
+        if reasons is not None: reasons["discount_lt_9"] += 1
         return False
     return True
 
@@ -1770,6 +1786,8 @@ def build_caption(deal: dict) -> str:
             econ = float(deal["old_price"].replace(",", ".")) - float(deal["price"].replace(",", "."))
             if econ > 0: lines.append(f"💸 Économisez <b>{econ:.2f} €</b>".replace(".", ","))
         except ValueError: pass
+    if deal.get("old_price_source") == "dealabs":
+        lines.append("⚠️ <i>Prix barré Dealabs (non vérifié Amazon) — vérifier sur Amazon avant publication.</i>")
     if deal.get("price") or deal.get("old_price"): lines.append("")
     lines.append(f"🔗 <a href='{deal['affiliate_url']}'>Voir sur Amazon</a>")
     return "\n".join(lines)
@@ -1811,7 +1829,7 @@ def parse_feed(url: str, stats: dict | None = None) -> list[dict]:
     deals = []
     for entry in entries:
         if stats is not None: stats["total"] += 1
-        # v1.4.10 : pré-filtre STRICT — uniquement pepper_merchant.name
+        # v1.4.11 : pré-filtre ASSOUPLI (merchant OU lien OU contenu Amazon)
         if not is_camel and not _entry_mentions_amazon(entry):
             if stats is not None:
                 stats["no_amazon"] += 1
@@ -1841,44 +1859,66 @@ def parse_feed(url: str, stats: dict | None = None) -> list[dict]:
         old_p = None
         new_p = None
         discount_pct = None
+        old_price_source = None
 
         if is_camel:
             cc_old, cc_new, cc_disc = extract_prices_camelcamel(raw_title)
-            if cc_old: old_p = cc_old
+            if cc_old:
+                old_p = cc_old
+                old_price_source = "camelcamelcamel"
             if cc_new: new_p = cc_new
             if cc_disc is not None: discount_pct = cc_disc
             title = clean_camelcamel_title(raw_title)
 
-        if not is_camel and (not old_p or not new_p):
+        dealabs_old = None
+        dealabs_new = None
+        if not is_camel:
             fp_old, fp_new = extract_prices_from_text(f"{raw_title} {summary_text}")
-            if fp_old and not old_p: old_p = fp_old
-            if fp_new and not new_p: new_p = fp_new
+            if fp_old: dealabs_old = fp_old
+            if fp_new: dealabs_new = fp_new
 
         try:
             merchants = entry.get("pepper_merchant")
             m0 = merchants[0] if isinstance(merchants, list) and merchants else (merchants if isinstance(merchants, dict) else None)
             if m0:
-                if m0.get("price"):
+                if m0.get("price") and not dealabs_new:
                     p = m0["price"].replace("€", "").replace(",", ".").strip()
-                    if p: new_p = p.replace(".", ",")
+                    if p: dealabs_new = p.replace(".", ",")
                 for key in ("old_price", "price_before", "previous_price", "list_price", "was_price"):
-                    if m0.get(key) and not old_p:
+                    if m0.get(key) and not dealabs_old:
                         op = str(m0[key]).replace("€", "").replace(",", ".").strip()
                         if op:
-                            old_p = op.replace(".", ",")
+                            dealabs_old = op.replace(".", ",")
                             break
         except Exception: pass
 
+        if dealabs_new and not new_p:
+            new_p = dealabs_new
+
         if is_dealabs:
             amz_old, amz_new = scrape_amazon_prices(amazon_url)
-            if amz_old and amz_new:
-                old_p = amz_old
+            if amz_new:
                 new_p = amz_new
-
-        if not old_p and not is_camel and not is_dealabs:
-            old_amz, new_amz = scrape_amazon_prices(amazon_url)
-            if old_amz: old_p = old_amz
-            if new_amz and not new_p: new_p = new_amz
+            if amz_old:
+                old_p = amz_old
+                old_price_source = "amazon"
+            elif dealabs_old:
+                old_p = dealabs_old
+                old_price_source = "dealabs"
+                if stats is not None:
+                    stats["old_price_from_dealabs"] += 1
+        elif not is_camel:
+            if not old_p and not new_p:
+                old_amz, new_amz = scrape_amazon_prices(amazon_url)
+                if old_amz:
+                    old_p = old_amz
+                    old_price_source = "amazon"
+                if new_amz and not new_p: new_p = new_amz
+            if not old_p and dealabs_old:
+                old_p = dealabs_old
+                old_price_source = "dealabs"
+                if stats is not None:
+                    stats["old_price_from_dealabs"] += 1
 
         discount = discount_pct
         if discount is None and old_p and new_p:
@@ -1896,6 +1936,7 @@ def parse_feed(url: str, stats: dict | None = None) -> list[dict]:
             "old_price": old_p,
             "price": new_p,
             "discount": discount,
+            "old_price_source": old_price_source,
             "affiliate_url": clean_url,
             "amazon_url": amazon_url,
             "asin": asin,
@@ -1920,7 +1961,6 @@ def parse_all_feeds(stats: dict | None = None) -> list[dict]:
                 n_entries = len(feed.entries) if hasattr(feed, "entries") else 0
                 if n_entries == 0:
                     if stats is not None: stats["flux_empty"].append(url)
-                    print(f"⚠️ Flux vide : {url}", flush=True)
                 else:
                     if stats is not None: stats["flux_ok"] += 1
                 deals = await asyncio.to_thread(parse_feed, url, stats)
@@ -1943,6 +1983,9 @@ def parse_all_feeds(stats: dict | None = None) -> list[dict]:
     except Exception as e:
         print(f"⚠️ Erreur scan parallèle : {e}", flush=True)
         results = []
+
+    if stats is not None and stats["flux_empty"]:
+        print(f"⚠️ {len(stats['flux_empty'])} flux vide(s) : {', '.join(u.split('bn=')[-1].split('&')[0] if 'bn=' in u else u for u in stats['flux_empty'])}", flush=True)
 
     for res in results:
         if isinstance(res, list):
@@ -1984,7 +2027,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     fb_status = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
     cld_status = "✅" if _cloudinary_ready else "❌"
     await update.message.reply_text(
-        f"✅ <b>FlashDeal v1.4.10 (Webhook)</b> opérationnel !\n\n"
+        f"✅ <b>FlashDeal v1.4.11 (Webhook)</b> opérationnel !\n\n"
         f"📊 Aujourd'hui : {s} standard, {u} urgent\n"
         f"Quota standard : {s}/{QUOTA_MAX_STANDARD}\n"
         f"☁️ Cloudinary : {cld_status}\n"
@@ -2003,7 +2046,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/test — test complet sur Telegram + Facebook + Instagram\n"
         "/cancel — vide la file d'attente\n\n"
         "🤖 <b>Auto</b> : urgents immédiats, standards 8-10/12-14/18-20h, max 5/jour, validité 4h\n"
-        "☁️ <b>v1.4.10</b> : pré-filtre Amazon strict (pepper_merchant), 22 flux, scan x4",
+        f"☁️ <b>v1.4.11</b> : pré-filtre assoupli, fallback prix barré Dealabs (⚠️), seuil {MIN_DISCOUNT_PCT}%, {MAX_ITEMS_PER_FEED} items/flux, {len(RSS_URLS)} flux",
         parse_mode=ParseMode.HTML)
 
 async def reset_scan_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -2047,6 +2090,7 @@ async def scan_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("🔎 Scan des flux en cours (mode forcé, envoi immédiat)...")
         stats = new_scan_stats()
         deals = await _run_scan_async(stats)
+        rr = stats["reject_reasons"]
         diag_lines = [
             f"📊 <b>Diagnostic scan</b>\n",
             f"📥 Entrées RSS lues : {stats['total']}",
@@ -2057,10 +2101,24 @@ async def scan_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"✅ Nouveaux deals niche : {len(deals)}",
             f"📡 Flux OK : {stats['flux_ok']}/{len(RSS_URLS)}",
         ]
+        if stats["old_price_from_dealabs"]:
+            diag_lines.append(f"⚠️ Prix barrés Dealabs (fallback) : {stats['old_price_from_dealabs']}")
         if stats["flux_empty"]:
             diag_lines.append(f"⚠️ Flux vides : {len(stats['flux_empty'])}")
+            short_names = []
+            for u in stats["flux_empty"]:
+                if "bn=" in u:
+                    short_names.append(u.split("bn=")[-1].split("&")[0])
+                else:
+                    short_names.append(u.replace("https://", "").replace("http://", "")[:40])
+            diag_lines.append("   • " + ", ".join(short_names))
         if stats["flux_error"]:
             diag_lines.append(f"❌ Flux erreurs : {len(stats['flux_error'])}")
+        diag_lines.append(
+            f"\n🔍 Détail rejets : blacklist={rr['blacklisted']} | niche={rr['no_niche_kw']} | "
+            f"prix={rr['no_price']} | sans_barré={rr['missing_old_price']} | "
+            f"remise<{MIN_DISCOUNT_PCT}%={rr['discount_lt_9']} | absurde={rr['absurd_old_price']}"
+        )
         diagnostic = "\n".join(diag_lines)
         if not deals:
             await update.message.reply_text(f"Aucun nouveau deal dans la niche.\n\n{diagnostic}", parse_mode=ParseMode.HTML); return
@@ -2239,8 +2297,8 @@ async def auto_scan_job(context: ContextTypes.DEFAULT_TYPE):
     try:
         stats = new_scan_stats()
         deals = await _run_scan_async(stats)
-        print(f"→ {len(deals)} deal(s) niche trouvé(s) sur {len(RSS_URLS)} flux", flush=True)
-        for deal in deals[:10]: await send_deal_to_moderation(context, deal)
+        print(f"→ {len(deals)} deal(s) niche trouvé(s) sur {len(RSS_URLS)} flux (fallback Dealabs={stats['old_price_from_dealabs']})", flush=True)
+        for deal in deals[:15]: await send_deal_to_moderation(context, deal)
     except Exception as e: print(f"❌ auto-scan : {e}", flush=True)
     finally:
         _scan_running = False
@@ -2325,9 +2383,9 @@ def main():
     os.makedirs(DEAL_IMAGES_DIR, exist_ok=True)
     threading.Thread(target=run_health_server, daemon=True).start()
     cld_ok = init_cloudinary()
-    print(f"🤖 FlashDeal v1.4.10 (Webhook) en écoute... (curl_cffi: {'✅' if HAS_CURL_CFFI else '❌ fallback requests'})", flush=True)
+    print(f"🤖 FlashDeal v1.4.11 (Webhook) en écoute... (curl_cffi: {'✅' if HAS_CURL_CFFI else '❌ fallback requests'})", flush=True)
     print(f"☁️ Cloudinary : {'✅ ' + CLOUDINARY_CLOUD_NAME if cld_ok else '❌ non configuré (repli /tmp)'}", flush=True)
-    print(f"⚡ Optimisations : max {MAX_ITEMS_PER_FEED} items/flux, timeout {FETCH_TIMEOUT}s, scan parallèle x{SCAN_CONCURRENCY}, pré-filtre strict", flush=True)
+    print(f"⚡ Optimisations : max {MAX_ITEMS_PER_FEED} items/flux, seuil remise {MIN_DISCOUNT_PCT}%, scan parallèle x{SCAN_CONCURRENCY}, pré-filtre assoupli + fallback Dealabs", flush=True)
     db_init()
     ig_ok = "✅" if (IG_USER_ID and IG_ACCESS_TOKEN) else "❌"
     fb_ok = "✅" if (FB_PAGE_ID and FB_PAGE_TOKEN) else "❌"
