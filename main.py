@@ -2102,9 +2102,20 @@ async def send_deal_to_moderation(context: ContextTypes.DEFAULT_TYPE, deal: dict
     image = deal.get("image_url") or get_amazon_og_image(deal["amazon_url"], asin=deal.get("asin", ""))
     try:
         if image:
-            msg = await context.bot.send_photo(chat_id=MOD_GROUP_ID, photo=image, caption=caption, parse_mode=ParseMode.HTML, reply_markup=keyboard)
+            try:
+                img_resp = requests.get(image, timeout=10, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"})
+                if img_resp.status_code == 200 and len(img_resp.content) > 1000:
+                    pb = io.BytesIO(img_resp.content)
+                    pb.name = "deal.jpg"
+                    msg = await context.bot.send_photo(chat_id=MOD_GROUP_ID, photo=pb, caption=caption, parse_mode=ParseMode.HTML, reply_markup=keyboard)
+                else:
+                    print(f"⚠️ Image invalide (status={img_resp.status_code}, size={len(img_resp.content)}) pour {image[:80]}", flush=True)
+                    return
+            except Exception as e_photo:
+                print(f"⚠️ Téléchargement image échoué ({e_photo}) pour {image[:80]}", flush=True)
+                return
         else:
-            msg = await context.bot.send_message(chat_id=MOD_GROUP_ID, text=caption, parse_mode=ParseMode.HTML, reply_markup=keyboard)
+            return
         db_update_pending_msg(uid, msg.message_id)
     except Exception as e: print(f"⚠️ envoi deal : {e}", flush=True)
 
