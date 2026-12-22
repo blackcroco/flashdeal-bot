@@ -149,6 +149,8 @@ RSS_URLS = [
 ]
 
 NICHE_KEYWORDS = [
+    "lampadaire", "lustre", "veilleuse", "ruban led", "bande led", "liseuse led",
+    "cheveux", "fer à friser", "baume", "mousse à raser", "soin du visage",
     "maison", "déco", "deco", "décoration", "decoration", "intérieur", "interieur",
     "meuble", "canapé", "canape", "fauteuil", "chaise", "table", "commode",
     "armoire", "étagère", "etagere", "bibliothèque", "bibliotheque", "buffet",
@@ -234,8 +236,12 @@ BLACKLIST_KEYWORDS = [
     "blu-ray", "blu ray", "bluray", "dvd", "cd audio", "vinyle", "vinyl", "album",
     "livre", "roman", "manga", "comic", "bd ",
     "jeu vidéo", "jeu video", "console", "manette", "ps5", "ps4", "ps3",
-    "xbox", "nintendo", "switch", "gta", "call of duty", "fifa", "jeu pc",
+    "xbox", "nintendo", "gta", "call of duty", "fifa", "jeu pc",
     "jeu switch", "jeu xbox", "jeu playstation",
+    "jeu de société", "jeux de société", "jeu de societe", "jeux de societe",
+    "jeu de plateau", "jeux de plateau", "jeu de cartes", "jeux de cartes",
+    "monopoly", "cluedo", "scrabble", "trivial pursuit", "dobble", "skyjo",
+    "asmodee", "ravensburger",
     "film", "série tv", "coffret collector",
     "alienware", "pc portable", "ordinateur portable", "laptop", "chromebook",
     "pc gamer", "pc gaming", "gaming", "gamer",
@@ -2211,9 +2217,20 @@ def get_entry_image(entry) -> str | None:
             return url
     return None
 
+_PREFIX_KEYWORDS = {"wf-1000xm", "sony wf-", "corsair mm"}
+
+def _has_keyword(text: str, keywords: list) -> bool:
+    """Cherche des mots entiers (pluriel en s/x accepté)."""
+    for kw in keywords:
+        k = kw.strip()
+        end = "" if k in _PREFIX_KEYWORDS else r"(?:s|x)?(?!\w)"
+        if re.search(r"(?<!\w)" + re.escape(k) + end, text):
+            return True
+    return False
+
 def is_blacklisted(deal: dict) -> bool:
-    text = ((deal.get("title", "") or "") + " " + (deal.get("summary_text", "") or "")).lower()
-    return any(kw in text for kw in BLACKLIST_KEYWORDS)
+    # Titre seul : "smartphone" ou "switch" dans une description rejetait des lampes
+    return _has_keyword((deal.get("title", "") or "").lower(), BLACKLIST_KEYWORDS)
 
 def matches_niche(deal: dict, stats: dict | None = None) -> bool:
     reasons = stats["reject_reasons"] if (stats is not None and "reject_reasons" in stats) else None
@@ -2221,7 +2238,7 @@ def matches_niche(deal: dict, stats: dict | None = None) -> bool:
         if reasons is not None: reasons["blacklisted"] += 1
         return False
     text = ((deal.get("title", "") or "") + " " + (deal.get("source_link", "") or "") + " " + (deal.get("summary_text", "") or "")).lower()
-    if not any(kw in text for kw in NICHE_KEYWORDS):
+    if not _has_keyword(text, NICHE_KEYWORDS):
         if reasons is not None: reasons["no_niche_kw"] += 1
         return False
     if not deal.get("price"):
@@ -2320,8 +2337,9 @@ def build_keyboard(deal: dict) -> InlineKeyboardMarkup:
         buttons.append([InlineKeyboardButton("🔗 Voir", url=SITE_URL)])
     return InlineKeyboardMarkup(buttons)
 
-def parse_feed(url: str, stats: dict | None = None) -> list[dict]:
-    feed = feedparser.parse(url)
+def parse_feed(url: str, stats: dict | None = None, feed=None) -> list[dict]:
+    if feed is None:
+        feed = feedparser.parse(url)
     is_camel = "camelcamelcamel" in url.lower()
     is_dealabs = "dealabs.com" in url.lower()
     max_items = MAX_ITEMS_CAMELCAMEL if is_camel else MAX_ITEMS_PER_FEED
@@ -2372,9 +2390,9 @@ def parse_feed(url: str, stats: dict | None = None) -> list[dict]:
                 merchants = entry.get("pepper_merchant")
                 m0 = merchants[0] if isinstance(merchants, list) and merchants else (merchants if isinstance(merchants, dict) else None)
                 if m0:
-                    if m0.get("price") and not new_p:
-                        p = m0["price"].replace("€", "").replace(",", ".").strip()
-                        if p: new_p = p.replace(".", ",")
+                    if m0.get("price"):
+                        p = _parse_price_txt(str(m0["price"]))
+                        if p: new_p = p
                     for key in ("old_price", "price_before", "previous_price", "list_price", "was_price"):
                         if m0.get(key) and not old_p:
                             op = str(m0[key]).replace("€", "").replace(",", ".").strip()
@@ -2428,13 +2446,13 @@ def parse_all_feeds(stats: dict | None = None) -> list[dict]:
         async with sem:
             try:
                 print(f"🔎 Scan de {url}", flush=True)
-                feed = feedparser.parse(url)
+                feed = await asyncio.to_thread(feedparser.parse, url)
                 n_entries = len(feed.entries) if hasattr(feed, "entries") else 0
                 if n_entries == 0:
                     if stats is not None: stats["flux_empty"].append(url)
                 else:
                     if stats is not None: stats["flux_ok"] += 1
-                deals = await asyncio.to_thread(parse_feed, url, stats)
+                deals = await asyncio.to_thread(parse_feed, url, stats, feed)
                 return deals
             except Exception as e:
                 if stats is not None: stats["flux_error"].append(f"{url} ({e})")
@@ -2468,6 +2486,29 @@ def parse_all_feeds(stats: dict | None = None) -> list[dict]:
     return all_deals
 
 # ---------- ENVOI DEALS ----------
+def verify_amazon_price(deal: dict) -> str:
+    """Remplace le prix par celui d'Amazon si lisible. Retourne l'avertissement de modération."""
+    old_p, new_p = scrape_amazon_prices(deal.get("amazon_url", ""))
+    if not new_p:
+        return "⚠️ <b>Prix non vérifié : ouvrez le lien avant de publier</b>\n\n"
+    announced = deal.get("price")
+    try:
+        new_v = float(new_p.replace(",", "."))
+        if announced and abs(float(announced.replace(",", ".")) - new_v) < 0.01:
+            return "✅ Prix vérifié sur Amazon\n\n"
+        old = old_p or deal.get("old_price")
+        old_v = float(old.replace(",", ".")) if old else 0.0
+    except ValueError:
+        return "⚠️ <b>Prix non vérifié : ouvrez le lien avant de publier</b>\n\n"
+    deal["price"] = new_p
+    if old_v > new_v:
+        deal["old_price"] = old
+        deal["discount"] = round((1 - new_v / old_v) * 100)
+    else:
+        deal["old_price"] = None
+        deal["discount"] = None
+    return f"⚠️ <b>Prix corrigé : annoncé {announced} €, lu sur Amazon {new_p} €. Vérifiez.</b>\n\n"
+
 async def send_deal_to_moderation(context: ContextTypes.DEFAULT_TYPE, deal: dict, force: bool = False):
     urgent = is_urgent(deal)
     standard_count, _ = db_get_today_stats()
@@ -2475,6 +2516,8 @@ async def send_deal_to_moderation(context: ContextTypes.DEFAULT_TYPE, deal: dict
         print("⏸️ Quota standard atteint", flush=True); return
     if not urgent and not force and not in_slot():
         print("⏸️ Hors créneau", flush=True); return
+    price_note = await asyncio.to_thread(verify_amazon_price, deal)
+    urgent = is_urgent(deal)
     if urgent and is_night() and not force:
         uid = f"night-{deal['id'][-8:]}"
         db_mark_seen(deal["id"]); db_save_pending(uid, deal, True)
@@ -2484,7 +2527,7 @@ async def send_deal_to_moderation(context: ContextTypes.DEFAULT_TYPE, deal: dict
     db_save_pending(uid, deal, urgent)
     keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("✅ Publier", callback_data=f"pub:{uid}"), InlineKeyboardButton("❌ Rejeter", callback_data=f"rej:{uid}")]])
     prefix = "⚡ <b>DEAL URGENT</b>\n\n" if urgent else "🆕 <b>Deal en attente</b>\n\n"
-    caption = prefix + build_caption(deal)
+    caption = prefix + price_note + build_caption(deal)
     image = deal.get("image_url") or get_amazon_og_image(deal["amazon_url"], asin=deal.get("asin", ""))
     try:
         if image:
