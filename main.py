@@ -2126,10 +2126,16 @@ def get_amazon_og_image(amazon_url: str, asin: str = "") -> str | None:
 
 def get_entry_image(entry) -> str | None:
     for content in [(entry.get("summary", "") or ""), (entry.get("description", "") or "")]:
-        if not content: continue
+        if not content:
+            continue
         decoded = html.unescape(content)
         m = re.search(r'<img[^>]+src="([^"]+)"', decoded)
-        if m: return m.group(1)
+        if m:
+            url = m.group(1)
+            if "amazon" in url.lower():
+                url = upgrade_amazon_image_url(url)
+            print(f"🔎 get_entry_image → {url}", flush=True)
+            return url
     return None
 
 def is_blacklisted(deal: dict) -> bool:
