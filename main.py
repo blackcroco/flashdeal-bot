@@ -1645,8 +1645,35 @@ class HealthHandler(BaseHTTPRequestHandler):
     .empty {{ text-align: center; padding: 40px 20px; background: white; border-radius: 16px; border: 1px solid #eee; }}
     footer {{ text-align: center; padding: 30px 15px; color: #888; font-size: 0.85em; }}
     footer .join-title {{ font-size: 15px; font-weight: 700; color: #1d1d1f; margin-bottom: 12px; }}
-    footer .social-links {{ display: flex; justify-content: center; gap: 10px; flex-wrap: wrap; margin: 15px 0; }}
-    footer .social-links a {{ display: inline-flex; align-items: center; gap: 8px; padding: 10px 18px; background: white; border-radius: 20px; text-decoration: none; font-weight: 600; color: #1d1d1f; font-size: 14px; box-shadow: 0 2px 8px rgba(0,0,0,0.06); border: 1px solid #eee; }}
+    .social-links {{
+        display: flex;
+        gap: 12px;
+        justify-content: center;
+        flex-wrap: wrap;
+        margin: 15px 0;
+    }}
+    .social-links a {{
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 10px 18px;
+        border-radius: 999px;
+        background: #fff;
+        color: #111;
+        text-decoration: none;
+        font-weight: 600;
+        font-size: 15px;
+        box-shadow: 0 2px 8px rgba(0, 0, 0, .08);
+    }}
+    .social-links a:hover {{
+        transform: translateY(-1px);
+        box-shadow: 0 4px 12px rgba(0, 0, 0, .12);
+    }}
+    .social-icon {{
+        width: 20px;
+        height: 20px;
+        flex-shrink: 0;
+    }}
     footer .disclaimer {{ font-size: 0.72em; color: #aaa; margin-top: 12px; line-height: 1.4; }}
     .lightbox {{ display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.92); z-index: 9999; align-items: center; justify-content: center; padding: 20px; }}
     .lightbox.open {{ display: flex; }}
@@ -1685,9 +1712,18 @@ class HealthHandler(BaseHTTPRequestHandler):
     <footer>
         <p class="join-title">Rejoignez-nous</p>
         <div class="social-links">
-            <a href="{TELEGRAM_URL}" target="_blank" rel="noopener">Telegram</a>
-            <a href="{FACEBOOK_URL}" target="_blank" rel="noopener">Facebook</a>
-            <a href="{INSTAGRAM_URL}" target="_blank" rel="noopener">Instagram</a>
+            <a href="{TELEGRAM_URL}" target="_blank" rel="noopener" aria-label="Telegram">
+                <svg class="social-icon" viewBox="0 0 24 24" fill="#229ED9"><path d="M11.944 0A12 12 0 0 0 0 12a12 12 0 0 0 12 12 12 12 0 0 0 12-12A12 12 0 0 0 12 0a12 12 0 0 0-.056 0zm4.962 7.224c.1-.002.321.023.465.14a.506.506 0 0 1 .171.325c.016.093.036.306.02.472-.18 1.898-.962 6.502-1.36 8.627-.168.9-.499 1.201-.82 1.23-.696.065-1.225-.46-1.9-.902-1.056-.693-1.653-1.124-2.678-1.8-1.185-.78-.417-1.21.258-1.91.177-.184 3.247-2.977 3.307-3.23.007-.032.014-.15-.056-.212s-.174-.041-.249-.024c-.106.024-1.793 1.14-5.061 3.345-.48.33-.913.49-1.302.48-.428-.008-1.252-.241-1.865-.44-.752-.245-1.349-.374-1.297-.789.027-.216.325-.437.893-.663 3.498-1.524 5.83-2.529 6.998-3.014 3.332-1.386 4.025-1.627 4.476-1.635z"/></svg>
+                <span>Telegram</span>
+            </a>
+            <a href="{FACEBOOK_URL}" target="_blank" rel="noopener" aria-label="Facebook">
+                <svg class="social-icon" viewBox="0 0 24 24" fill="#1877F2"><path d="M24 12.073c0-6.627-5.373-12-12-12s-12 5.373-12 12c0 5.99 4.388 10.954 10.125 11.854v-8.385H7.078v-3.47h3.047V9.43c0-3.007 1.792-4.669 4.533-4.669 1.312 0 2.686.235 2.686.235v2.953H15.83c-1.491 0-1.956.925-1.956 1.874v2.25h3.328l-.532 3.47h-2.796v8.385C19.612 23.027 24 18.062 24 12.073z"/></svg>
+                <span>Facebook</span>
+            </a>
+            <a href="{INSTAGRAM_URL}" target="_blank" rel="noopener" aria-label="Instagram">
+                <svg class="social-icon" viewBox="0 0 24 24" fill="#E4405F"><path d="M12 2.163c3.204 0 3.584.012 4.85.07 3.252.148 4.771 1.691 4.919 4.919.058 1.265.069 1.645.069 4.849 0 3.205-.012 3.584-.069 4.849-.149 3.225-1.664 4.771-4.919 4.919-1.266.058-1.644.07-4.85.07-3.204 0-3.584-.012-4.849-.07-3.26-.149-4.771-1.699-4.919-4.92-.058-1.265-.07-1.644-.07-4.849 0-3.204.013-3.583.07-4.849.149-3.227 1.664-4.771 4.919-4.919 1.266-.057 1.645-.069 4.849-.069zM12 0C8.741 0 8.333.014 7.053.072 2.695.272.273 2.69.073 7.052.014 8.333 0 8.741 0 12c0 3.259.014 3.668.072 4.948.2 4.358 2.618 6.78 6.98 6.98C8.333 23.986 8.741 24 12 24c3.259 0 3.668-.014 4.948-.072 4.354-.2 6.782-2.618 6.979-6.98.059-1.28.073-1.689.073-4.948 0-3.259-.014-3.667-.072-4.947-.196-4.354-2.617-6.78-6.979-6.98C15.668.014 15.259 0 12 0zm0 5.838a6.162 6.162 0 1 0 0 12.324 6.162 6.162 0 0 0 0-12.324zM12 16a4 4 0 1 1 0-8 4 4 0 0 1 0 8zm6.406-11.845a1.44 1.44 0 1 0 0 2.881 1.44 1.44 0 0 0 0-2.881z"/></svg>
+                <span>Instagram</span>
+            </a>
         </div>
         <p style="color:#aaa; font-size:0.8em; margin:10px 0;">Deals des dernières 24h uniquement</p>
         <p class="disclaimer">En tant que Partenaire Amazon, nous percevons une commission sur les achats éligibles.</p>
@@ -1967,7 +2003,7 @@ def extract_prices_from_text(text: str) -> tuple[str | None, str | None]:
     prices = [p.replace(".", ",") for p in prices]
 
     if old_price and prices:
-        for p in prices:
+      for p in prices:
             if p != old_price: return old_price, p
         return old_price, old_price
     if prices:
